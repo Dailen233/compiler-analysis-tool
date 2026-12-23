@@ -1,0 +1,24 @@
+# Frontend
+node_modules/
+dist/
+.vite/
+coverage/
+
+# Go
+*.exe
+*.test
+*.out
+bin/
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# IDE and OS
+.idea/
+.vscode/
+.DS_Store
+
+# Private coursework materials
+/private/
