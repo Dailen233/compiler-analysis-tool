@@ -3,12 +3,15 @@ node_modules/
 dist/
 .vite/
 coverage/
+*.tsbuildinfo
 
 # Go
 *.exe
 *.test
 *.out
 bin/
+/backend/internal/webui/dist/
+/dist/
 
 # Environment
 .env
