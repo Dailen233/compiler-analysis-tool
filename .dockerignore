@@ -1,0 +1,9 @@
+.git
+.github
+private/
+dist/
+frontend/node_modules/
+frontend/dist/
+backend/internal/webui/dist/
+*.log
+*.zip

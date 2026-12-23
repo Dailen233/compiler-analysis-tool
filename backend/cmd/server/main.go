@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Dailen233/compiler-analysis-tool/backend/internal/api"
+	"github.com/Dailen233/compiler-analysis-tool/backend/internal/webui"
 )
 
 func main() {
@@ -19,9 +20,18 @@ func main() {
 		addr = "127.0.0.1:8081"
 	}
 
+	var apiSrv *api.Server
+	modeLabel := "API only"
+	if staticFS, ok := webui.Assets(); ok {
+		apiSrv = api.NewServerWithStatic(staticFS)
+		modeLabel = "standalone (API + embedded Web UI)"
+	} else {
+		apiSrv = api.NewServer()
+	}
+
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           api.NewServer().Handler(),
+		Handler:           apiSrv.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -33,7 +43,7 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("Compiler Analysis API: http://%s", addr)
+		log.Printf("Compiler Analysis Tool [%s]: http://%s", modeLabel, addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func TestHealthEndpoint(t *testing.T) {
@@ -183,6 +184,49 @@ func TestAnalyzeValidationErrors(t *testing.T) {
 	}
 	if errResp.ErrorCode != "invalid_grammar" || errResp.ErrorLine != 2 {
 		t.Fatalf("expected errorCode=invalid_grammar errorLine=2, got %+v", errResp)
+	}
+}
+
+func TestStaticServingPreservesAPIContract(t *testing.T) {
+	mockFS := fstest.MapFS{
+		"index.html":    &fstest.MapFile{Data: []byte("<!doctype html><div id=\"app\"></div>")},
+		"assets/app.js": &fstest.MapFile{Data: []byte("console.log('ok')")},
+	}
+	h := NewServerWithStatic(mockFS).Handler()
+
+	// 1. 根路径返回嵌入的 SPA index.html
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("expected 200 text/html for /, got %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+
+	// 2. 静态资源正常返回并携带不可变缓存头
+	recAsset := httptest.NewRecorder()
+	h.ServeHTTP(recAsset, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
+	if recAsset.Code != http.StatusOK || !strings.Contains(recAsset.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("expected 200 with immutable cache for asset, got %d %q", recAsset.Code, recAsset.Header().Get("Cache-Control"))
+	}
+
+	// 3. 未匹配 /api/* 路由必须返回 JSON 404，绝不回退 HTML
+	recApi404 := httptest.NewRecorder()
+	h.ServeHTTP(recApi404, httptest.NewRequest(http.MethodGet, "/api/unknown", nil))
+	if recApi404.Code != http.StatusNotFound || !strings.Contains(recApi404.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("expected JSON 404 for /api/unknown, got %d %q %s", recApi404.Code, recApi404.Header().Get("Content-Type"), recApi404.Body.String())
+	}
+
+	// 4. 缺失的静态资源文件返回 404，不误返回 index.html
+	recMissing := httptest.NewRecorder()
+	h.ServeHTTP(recMissing, httptest.NewRequest(http.MethodGet, "/assets/missing.js", nil))
+	if recMissing.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing asset, got %d", recMissing.Code)
+	}
+
+	// 5. /api/health 依然保持原行为
+	recHealth := httptest.NewRecorder()
+	h.ServeHTTP(recHealth, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	if recHealth.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /api/health, got %d", recHealth.Code)
 	}
 }
 

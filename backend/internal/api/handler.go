@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
+	"path"
 	"strings"
 
 	"github.com/Dailen233/compiler-analysis-tool/backend/internal/analysis"
@@ -38,12 +40,21 @@ type HealthResponse struct {
 
 // Server 封装后端 HTTP 路由与配置。
 type Server struct {
-	limits grammar.Limits
+	limits   grammar.Limits
+	staticFS fs.FS
 }
 
-// NewServer 创建带有默认规模限制的 API 处理器。
+// NewServer 创建带有默认规模限制的 API 处理器（仅暴露 /api 接口）。
 func NewServer() *Server {
 	return &Server{limits: grammar.DefaultLimits()}
+}
+
+// NewServerWithStatic 创建同时提供 /api 接口与同源静态前端资源的处理器。
+func NewServerWithStatic(staticFS fs.FS) *Server {
+	return &Server{
+		limits:   grammar.DefaultLimits(),
+		staticFS: staticFS,
+	}
 }
 
 // Handler 返回注册好全部路由的 http.Handler。
@@ -51,7 +62,61 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/api/analyze", s.handleAnalyze)
+	// 未匹配的 /api/* 路由一律返回 JSON 404，绝不回退到静态页面
+	mux.HandleFunc("/api/", s.handleAPINotFound)
+	if s.staticFS != nil {
+		mux.Handle("/", s.staticHandler())
+	}
 	return mux
+}
+
+func (s *Server) handleAPINotFound(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusNotFound, AnalyzeResponse{
+		Error:     "API 路径不存在",
+		ErrorCode: "not_found",
+	})
+}
+
+func (s *Server) staticHandler() http.Handler {
+	fileServer := http.FileServer(http.FS(s.staticFS))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			writeJSON(w, http.StatusMethodNotAllowed, AnalyzeResponse{
+				Error:     "GET or HEAD required",
+				ErrorCode: "method_not_allowed",
+			})
+			return
+		}
+		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if clean == "" {
+			clean = "index.html"
+		}
+		// 检查目标静态文件是否存在且非目录；仅对前端页面路由回退 index.html
+		if info, err := fs.Stat(s.staticFS, clean); err == nil && !info.IsDir() {
+			if strings.HasPrefix(clean, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		// 对明显缺失的静态资源扩展名直接返回 404，避免误返回 HTML
+		if strings.Contains(path.Base(clean), ".") && clean != "index.html" {
+			http.NotFound(w, r)
+			return
+		}
+		indexBytes, err := fs.ReadFile(s.staticFS, "index.html")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(indexBytes)
+		}
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
