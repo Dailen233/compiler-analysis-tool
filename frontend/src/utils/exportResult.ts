@@ -1,4 +1,31 @@
-import { formatGrammarText, formatProduction, sortedSetKeys, type AnalysisSnapshot, type LL1Result, type LR0Result, type OperatorResult, type TransformResult } from '../types/api'
+import {
+  formatGrammarText,
+  formatProduction,
+  sortedSetKeys,
+  type AnalysisSnapshot,
+  type LL1Result,
+  type LR0Result,
+  type OperatorResult,
+  type TransformResult,
+} from '../types/api'
+
+/**
+ * 转义 Markdown 表格单元格中的竖线、反斜杠与换行符，防止特殊符号破坏表格结构。
+ */
+export function escapeMarkdownCell(text: string): string {
+  return text
+    .replace(/\\/g, '\\\\')
+    .replace(/\|/g, '\\|')
+    .replace(/\r?\n/g, ' ')
+}
+
+function inlineCodeCell(text: string): string {
+  const escaped = escapeMarkdownCell(text)
+  if (!escaped.includes('`')) {
+    return `\`${escaped}\``
+  }
+  return `\`\` ${escaped} \`\``
+}
 
 /**
  * 将当前已验证一致的分析快照导出为结构化 Markdown 报告，便于教学复制或课设记录。
@@ -14,7 +41,7 @@ export function buildMarkdownReport(snap: AnalysisSnapshot): string {
   lines.push('```')
   if (snap.inputText) {
     lines.push('')
-    lines.push(`- **待分析符号串**：\`${snap.inputText}\``)
+    lines.push(`- **待分析符号串**：${inlineCodeCell(snap.inputText)}`)
   }
   lines.push(`- **后端耗时**：${snap.durationMs} ms`)
   lines.push('')
@@ -27,7 +54,9 @@ export function buildMarkdownReport(snap: AnalysisSnapshot): string {
       lines.push('| 非终结符 | FIRST | FOLLOW |')
       lines.push('| --- | --- | --- |')
       for (const nt of resp.grammar.nonterminals) {
-        lines.push(`| \`${nt}\` | ${sortedSetKeys(r.first[nt]).join(', ') || '∅'} | ${sortedSetKeys(r.follow[nt]).join(', ') || '∅'} |`)
+        const firstText = sortedSetKeys(r.first[nt]).map(escapeMarkdownCell).join(', ') || '∅'
+        const followText = sortedSetKeys(r.follow[nt]).map(escapeMarkdownCell).join(', ') || '∅'
+        lines.push(`| ${inlineCodeCell(nt)} | ${firstText} | ${followText} |`)
       }
       if (r.conflicts.length > 0) {
         lines.push('')
@@ -41,11 +70,15 @@ export function buildMarkdownReport(snap: AnalysisSnapshot): string {
       lines.push('| 非终结符 | FIRSTVT | LASTVT |')
       lines.push('| --- | --- | --- |')
       for (const nt of resp.grammar.nonterminals) {
-        lines.push(`| \`${nt}\` | ${sortedSetKeys(r.firstVT[nt]).join(', ') || '∅'} | ${sortedSetKeys(r.lastVT[nt]).join(', ') || '∅'} |`)
+        const firstVT = sortedSetKeys(r.firstVT[nt]).map(escapeMarkdownCell).join(', ') || '∅'
+        const lastVT = sortedSetKeys(r.lastVT[nt]).map(escapeMarkdownCell).join(', ') || '∅'
+        lines.push(`| ${inlineCodeCell(nt)} | ${firstVT} | ${lastVT} |`)
       }
     } else if (snap.method === 'lr0') {
       const r = resp.result as LR0Result
-      lines.push(`## LR(0) 分析结论：${r.valid ? '无冲突 LR(0)' : '存在冲突'}（${r.states.length} 状态 / ${r.transitions.length} 转移边）`)
+      lines.push(
+        `## LR(0) 分析结论：${r.valid ? '无冲突 LR(0)' : '存在冲突'}（${r.states.length} 状态 / ${r.transitions.length} 转移边）`,
+      )
       lines.push('')
       lines.push('### 增广产生式')
       r.productions.forEach((p, idx) => lines.push(`- [${idx}] \`${formatProduction(p)}\``))
@@ -73,7 +106,9 @@ export function buildMarkdownReport(snap: AnalysisSnapshot): string {
     lines.push('| 步数 | 分析栈 | 剩余输入 | 动作 |')
     lines.push('| ---: | --- | --- | --- |')
     for (const s of resp.trace.steps) {
-      lines.push(`| ${s.number} | \`${s.stack.join(' ')}\` | \`${s.input.join(' ')}\` | ${s.action} |`)
+      lines.push(
+        `| ${s.number} | ${inlineCodeCell(s.stack.join(' '))} | ${inlineCodeCell(s.input.join(' '))} | ${escapeMarkdownCell(s.action)} |`,
+      )
     }
   }
 
@@ -83,10 +118,12 @@ export function buildMarkdownReport(snap: AnalysisSnapshot): string {
 export function buildJsonExport(snap: AnalysisSnapshot): string {
   return JSON.stringify(
     {
+      id: snap.id,
       method: snap.method,
       grammarText: snap.grammarText,
       inputText: snap.inputText,
       durationMs: snap.durationMs,
+      timestamp: snap.timestamp,
       response: snap.response,
     },
     null,

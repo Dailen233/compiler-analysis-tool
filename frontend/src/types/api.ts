@@ -160,6 +160,7 @@ export interface AnalysisSnapshot {
 }
 
 export interface RequestErrorState {
+  readonly requestId: number
   readonly category: ErrorCategory
   readonly title: string
   readonly message: string
@@ -167,7 +168,9 @@ export interface RequestErrorState {
   readonly status: number
   readonly errorCode?: ApiErrorCode
   readonly errorLine?: number
+  readonly methodAtError: AnalysisMethod
   readonly grammarAtError: string
+  readonly inputAtError: string
 }
 
 export function formatProduction(p: Production): string {

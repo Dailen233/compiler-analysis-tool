@@ -29,9 +29,11 @@ export function useAnalyzer() {
   const backendStatus = shallowRef<BackendStatus>('checking')
   const backendMessage = shallowRef<string>('正在检测后端连接...')
 
-  // 双重防竞态：AbortController 取消在途请求 + 递增请求序号确保乱序旧响应绝不落盘
+  // 双重防竞态：分析请求与健康检查各自拥有独立 AbortController 与单调递增序号
   let activeController: AbortController | null = null
   let requestSeq = 0
+  let healthController: AbortController | null = null
+  let healthSeq = 0
 
   const isTransformMethod = computed(
     () => method.value === 'left-recursion' || method.value === 'factor',
@@ -85,43 +87,116 @@ export function useAnalyzer() {
   })
 
   /**
-   * 仅当快照与当前算法、文法、输入完全一致时才允许执行回放交互或应用改写文法。
+   * 仅当快照与当前算法、文法、输入完全一致时才允许执行回放交互、导出或应用改写文法。
    */
   const canInteractWithSnapshot = computed(
     () => snapshot.value !== null && !isResultStale.value && !loading.value,
   )
 
   /**
+   * 仅当快照的文法与当前编辑器文本完全一致时，才展示对应的符号索引，避免编辑后残留旧符号。
+   */
+  const consistentGrammar = computed(() => {
+    const snap = matchedSnapshot.value
+    if (!snap || isGrammarDirty.value) return null
+    return snap.response.grammar ?? null
+  })
+
+  /**
+   * 仅呈现仍与当前交互状态一致的错误诊断：
+   * - 非法文法 / 参数错误：一旦用户修改了出错文法或切换了算法，旧错误自动隐藏；
+   * - 后端离线 / 网络 / 服务端错误：保留以便用户点击重试恢复。
+   */
+  const visibleErrorState = computed<RequestErrorState | null>(() => {
+    const err = errorState.value
+    if (!err) return null
+    if (err.category === 'invalid_grammar' || err.category === 'request_error') {
+      if (err.methodAtError !== method.value || err.grammarAtError !== grammarText.value) {
+        return null
+      }
+    }
+    return err
+  })
+
+  /**
    * 当前仍有效的文法错误行号（用户修改出错文法文本后自动清除旧行高亮）。
    */
   const activeErrorLine = computed<number | undefined>(() => {
-    const err = errorState.value
+    const err = visibleErrorState.value
     if (!err || err.category !== 'invalid_grammar' || !err.errorLine) return undefined
-    if (err.grammarAtError !== grammarText.value) return undefined
     return err.errorLine
   })
 
   const activeErrorLineMessage = computed<string>(() => {
-    if (!activeErrorLine.value || !errorState.value) return ''
-    return errorState.value.message
+    if (!activeErrorLine.value || !visibleErrorState.value) return ''
+    return visibleErrorState.value.message
   })
 
-  // 向后兼容便捷计算属性（均派生自唯一数据源 snapshot / errorState）
+  // 向后兼容便捷计算属性（均派生自唯一数据源 snapshot / visibleErrorState）
   const response = computed<AnalyzeResponse | null>(() => matchedSnapshot.value?.response ?? null)
   const responseMethod = computed<AnalysisMethod | null>(() => matchedSnapshot.value?.method ?? null)
   const durationMs = computed<number | null>(() => matchedSnapshot.value?.durationMs ?? null)
-  const requestError = computed<string>(() => errorState.value?.message ?? '')
+  const requestError = computed<string>(() => visibleErrorState.value?.message ?? '')
   const isNetworkError = computed<boolean>(
     () =>
-      errorState.value?.category === 'backend_offline' ||
-      errorState.value?.category === 'network_error',
+      visibleErrorState.value?.category === 'backend_offline' ||
+      visibleErrorState.value?.category === 'network_error',
   )
 
+  function cancelPendingAnalysis() {
+    if (activeController) {
+      activeController.abort()
+      activeController = null
+    }
+    requestSeq++
+    loading.value = false
+  }
+
+  function markBackendOnline() {
+    if (healthController) {
+      healthController.abort()
+      healthController = null
+    }
+    healthSeq++
+    backendStatus.value = 'online'
+    backendMessage.value = '后端已连接 (127.0.0.1:8081)'
+  }
+
+  function markBackendOffline(message: string) {
+    if (healthController) {
+      healthController.abort()
+      healthController = null
+    }
+    healthSeq++
+    backendStatus.value = 'offline'
+    backendMessage.value = message
+  }
+
+  function isRequestContextStillMatching(
+    reqMethod: AnalysisMethod,
+    reqGrammar: string,
+    reqInput: string,
+  ): boolean {
+    if (method.value !== reqMethod) return false
+    if (grammarText.value !== reqGrammar) return false
+    const currentEffectiveInput =
+      reqMethod === 'left-recursion' || reqMethod === 'factor' ? '' : inputText.value
+    return currentEffectiveInput === reqInput
+  }
+
   async function refreshHealth() {
+    if (healthController) {
+      healthController.abort()
+    }
+    const controller = new AbortController()
+    healthController = controller
+    const currentHealthSeq = ++healthSeq
+
     backendStatus.value = 'checking'
     backendMessage.value = '正在检测后端连接...'
     try {
-      const res = await checkHealth()
+      const res = await checkHealth(controller.signal)
+      if (currentHealthSeq !== healthSeq) return
       if (res.status === 'ok') {
         backendStatus.value = 'online'
         backendMessage.value = '后端已连接 (127.0.0.1:8081)'
@@ -130,6 +205,8 @@ export function useAnalyzer() {
         backendMessage.value = `后端状态异常: ${res.status}`
       }
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return
+      if (currentHealthSeq !== healthSeq) return
       backendStatus.value = 'offline'
       backendMessage.value = err instanceof Error ? err.message : '后端不可达'
     }
@@ -164,6 +241,7 @@ export function useAnalyzer() {
       if (currentSeq !== requestSeq) {
         return
       }
+      markBackendOnline()
       snapshot.value = Object.freeze({
         id: currentSeq,
         method: reqMethod,
@@ -173,8 +251,6 @@ export function useAnalyzer() {
         durationMs: elapsed,
         timestamp: Date.now(),
       })
-      backendStatus.value = 'online'
-      backendMessage.value = '后端已连接 (127.0.0.1:8081)'
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         return
@@ -182,11 +258,15 @@ export function useAnalyzer() {
       if (currentSeq !== requestSeq) {
         return
       }
-      // 清除过时或不匹配的旧快照，确保界面完整反映本次失败诊断
+      // 关键保护（B6-DEF-01）：若请求在途期间用户已修改文法/输入或切换算法，则丢弃旧错误响应不污染新状态
+      if (!isRequestContextStillMatching(reqMethod, reqGrammar, reqInput)) {
+        return
+      }
       snapshot.value = null
       if (err instanceof ApiError) {
         const desc = describeApiError(err)
-        errorState.value = {
+        errorState.value = Object.freeze({
+          requestId: currentSeq,
           category: err.category,
           title: desc.title,
           message: err.message,
@@ -194,21 +274,25 @@ export function useAnalyzer() {
           status: err.status,
           errorCode: err.errorCode,
           errorLine: err.errorLine,
+          methodAtError: reqMethod,
           grammarAtError: reqGrammar,
-        }
+          inputAtError: reqInput,
+        })
         if (err.category === 'backend_offline' || err.category === 'network_error') {
-          backendStatus.value = 'offline'
-          backendMessage.value = err.message
+          markBackendOffline(err.message)
         }
       } else {
-        errorState.value = {
+        errorState.value = Object.freeze({
+          requestId: currentSeq,
           category: 'network_error',
           title: '未知请求错误',
           message: err instanceof Error ? err.message : '未知请求错误',
           recoveryHint: '请检查控制台输出后重试。',
           status: 0,
+          methodAtError: reqMethod,
           grammarAtError: reqGrammar,
-        }
+          inputAtError: reqInput,
+        })
       }
     } finally {
       if (currentSeq === requestSeq) {
@@ -218,6 +302,7 @@ export function useAnalyzer() {
   }
 
   function applyExample(example: GrammarExample, autoRun = true) {
+    cancelPendingAnalysis()
     selectedExampleId.value = example.id
     method.value = example.method
     grammarText.value = example.grammar
@@ -232,6 +317,7 @@ export function useAnalyzer() {
 
   function selectMethod(next: AnalysisMethod, autoRun = true) {
     if (method.value === next) return
+    cancelPendingAnalysis()
     method.value = next
     errorState.value = null
     if (autoRun && grammarText.value.trim()) {
@@ -240,8 +326,8 @@ export function useAnalyzer() {
   }
 
   function applyTransformedGrammar(newGrammarText: string, nextMethod: AnalysisMethod = 'll1') {
-    // 禁止对已过期或不匹配的变换结果执行应用操作
     if (!canInteractWithSnapshot.value) return
+    cancelPendingAnalysis()
     grammarText.value = newGrammarText
     selectedExampleId.value = ''
     importedFileName.value = ''
@@ -283,6 +369,7 @@ export function useAnalyzer() {
         fileError.value = `文件 "${file.name}" 包含二进制内容，请提供 UTF-8 纯文本`
         return false
       }
+      cancelPendingAnalysis()
       grammarText.value = content.replace(/\r\n/g, '\n').trim()
       selectedExampleId.value = ''
       importedFileName.value = file.name
@@ -295,10 +382,7 @@ export function useAnalyzer() {
   }
 
   function clearWorkspace() {
-    if (activeController) {
-      activeController.abort()
-    }
-    requestSeq++
+    cancelPendingAnalysis()
     grammarText.value = ''
     inputText.value = ''
     selectedExampleId.value = ''
@@ -306,13 +390,14 @@ export function useAnalyzer() {
     snapshot.value = null
     errorState.value = null
     fileError.value = ''
-    loading.value = false
   }
 
   if (getCurrentScope()) {
     onScopeDispose(() => {
-      if (activeController) {
-        activeController.abort()
+      cancelPendingAnalysis()
+      if (healthController) {
+        healthController.abort()
+        healthController = null
       }
     })
   }
@@ -326,6 +411,7 @@ export function useAnalyzer() {
     loading,
     snapshot,
     matchedSnapshot,
+    consistentGrammar,
     isMethodMismatch,
     isGrammarDirty,
     isInputDirty,
@@ -333,6 +419,7 @@ export function useAnalyzer() {
     staleReason,
     canInteractWithSnapshot,
     errorState,
+    visibleErrorState,
     activeErrorLine,
     activeErrorLineMessage,
     durationMs,
