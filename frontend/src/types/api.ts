@@ -2,6 +2,29 @@ export type AnalysisMethod = 'll1' | 'operator' | 'lr0' | 'left-recursion' | 'fa
 
 export type TraceStatus = 'accepted' | 'rejected' | 'inconclusive'
 
+export type ApiErrorCode =
+  | 'method_not_allowed'
+  | 'invalid_json'
+  | 'invalid_method'
+  | 'invalid_grammar'
+  | 'grammar_limit_exceeded'
+
+export type ErrorCategory =
+  | 'backend_offline'
+  | 'network_error'
+  | 'server_error'
+  | 'invalid_grammar'
+  | 'request_error'
+
+export type StepKind =
+  | 'expand'
+  | 'match'
+  | 'shift'
+  | 'reduce'
+  | 'accept'
+  | 'reject'
+  | 'inconclusive'
+
 export interface Production {
   left: string
   right: string[]
@@ -64,11 +87,34 @@ export interface TransformResult {
   leftFactored: boolean
 }
 
+/**
+ * 后端分析步骤的结构化语义元数据。
+ * 时间语义：每一步的 stack 与 input 均为执行该步骤 action 之前的状态快照。
+ */
+export interface StepMeta {
+  kind: StepKind
+  nonterminal?: string
+  terminal?: string
+  production?: number
+  leftTerminal?: string
+  rightTerminal?: string
+  relation?: '<' | '=' | '>'
+  handleStart?: number
+  handle?: string[]
+  reducedTo?: string[]
+  state?: number
+  nextState?: number
+  gotoFromState?: number
+  transitionSymbol?: string
+  actionCode?: string
+}
+
 export interface TraceStep {
   number: number
   stack: string[]
   input: string[]
   action: string
+  meta?: StepMeta
 }
 
 export interface Trace {
@@ -92,10 +138,36 @@ export interface AnalyzeResponse<T = AnalysisResultPayload> {
   trace?: Trace
   inputError?: string
   error?: string
+  errorCode?: ApiErrorCode
+  errorLine?: number
 }
 
 export interface HealthResponse {
   status: string
+}
+
+/**
+ * 不可变分析结果快照：将响应严格绑定到发起该请求时的算法、文法与输入串。
+ */
+export interface AnalysisSnapshot {
+  readonly id: number
+  readonly method: AnalysisMethod
+  readonly grammarText: string
+  readonly inputText: string
+  readonly response: AnalyzeResponse
+  readonly durationMs: number
+  readonly timestamp: number
+}
+
+export interface RequestErrorState {
+  readonly category: ErrorCategory
+  readonly title: string
+  readonly message: string
+  readonly recoveryHint: string
+  readonly status: number
+  readonly errorCode?: ApiErrorCode
+  readonly errorLine?: number
+  readonly grammarAtError: string
 }
 
 export function formatProduction(p: Production): string {

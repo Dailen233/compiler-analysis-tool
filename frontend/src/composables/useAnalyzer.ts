@@ -1,7 +1,12 @@
-import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
-import { analyzeGrammar, ApiError, checkHealth } from '../api/client'
+import { computed, getCurrentScope, onScopeDispose, shallowRef } from 'vue'
+import { analyzeGrammar, ApiError, checkHealth, describeApiError } from '../api/client'
 import { GRAMMAR_EXAMPLES, type GrammarExample } from '../examples/grammars'
-import type { AnalysisMethod, AnalyzeResponse } from '../types/api'
+import type {
+  AnalysisMethod,
+  AnalysisSnapshot,
+  AnalyzeResponse,
+  RequestErrorState,
+} from '../types/api'
 
 export type BackendStatus = 'checking' | 'online' | 'offline'
 
@@ -10,23 +15,21 @@ const MAX_IMPORT_BYTES = 100 * 1024 // 100 KB
 export function useAnalyzer() {
   const defaultExample = GRAMMAR_EXAMPLES[0]
 
-  const method = ref<AnalysisMethod>(defaultExample.method)
-  const grammarText = ref<string>(defaultExample.grammar)
-  const inputText = ref<string>(defaultExample.input)
-  const selectedExampleId = ref<string>(defaultExample.id)
+  const method = shallowRef<AnalysisMethod>(defaultExample.method)
+  const grammarText = shallowRef<string>(defaultExample.grammar)
+  const inputText = shallowRef<string>(defaultExample.input)
+  const selectedExampleId = shallowRef<string>(defaultExample.id)
 
-  const loading = ref(false)
-  const durationMs = ref<number | null>(null)
-  const response = ref<AnalyzeResponse | null>(null)
-  const responseMethod = ref<AnalysisMethod | null>(null)
-  const requestError = ref<string>('')
-  const isNetworkError = ref(false)
-  const fileError = ref<string>('')
+  const loading = shallowRef(false)
+  const snapshot = shallowRef<AnalysisSnapshot | null>(null)
+  const errorState = shallowRef<RequestErrorState | null>(null)
+  const fileError = shallowRef<string>('')
+  const importedFileName = shallowRef<string>('')
 
-  const backendStatus = ref<BackendStatus>('checking')
-  const backendMessage = ref<string>('正在检测后端连接...')
+  const backendStatus = shallowRef<BackendStatus>('checking')
+  const backendMessage = shallowRef<string>('正在检测后端连接...')
 
-  // 双重防竞态：AbortController 取消在途请求 + 递增请求序号忽略任何乱序旧响应
+  // 双重防竞态：AbortController 取消在途请求 + 递增请求序号确保乱序旧响应绝不落盘
   let activeController: AbortController | null = null
   let requestSeq = 0
 
@@ -41,6 +44,78 @@ export function useAnalyzer() {
       .map((l) => l.trim())
       .filter(Boolean).length
   })
+
+  // 严格结果一致性判定：将当前输入状态与已落盘的不可变快照逐项比对
+  const isMethodMismatch = computed(
+    () => snapshot.value !== null && snapshot.value.method !== method.value,
+  )
+
+  const isGrammarDirty = computed(
+    () => snapshot.value !== null && snapshot.value.grammarText !== grammarText.value,
+  )
+
+  const isInputDirty = computed(
+    () =>
+      snapshot.value !== null &&
+      !isTransformMethod.value &&
+      snapshot.value.inputText !== inputText.value,
+  )
+
+  const isResultStale = computed(
+    () => isMethodMismatch.value || isGrammarDirty.value || isInputDirty.value,
+  )
+
+  const staleReason = computed<string>(() => {
+    if (!snapshot.value) return ''
+    if (isMethodMismatch.value) return '已切换分析方法，当前结果属于先前方法，请重新运行分析'
+    if (isGrammarDirty.value && isInputDirty.value) {
+      return '文法与待分析符号串均已修改，当前展示的是旧快照，请重新运行分析'
+    }
+    if (isGrammarDirty.value) return '文法内容已修改，当前展示的是旧快照，请重新运行分析'
+    if (isInputDirty.value) return '待分析符号串已修改，当前展示的是旧快照，请重新运行分析'
+    return ''
+  })
+
+  /**
+   * 仅当快照所属算法与当前选中算法一致时才允许展示，彻底杜绝标题/结果/轨迹跨算法错位。
+   */
+  const matchedSnapshot = computed<AnalysisSnapshot | null>(() => {
+    if (!snapshot.value || isMethodMismatch.value) return null
+    return snapshot.value
+  })
+
+  /**
+   * 仅当快照与当前算法、文法、输入完全一致时才允许执行回放交互或应用改写文法。
+   */
+  const canInteractWithSnapshot = computed(
+    () => snapshot.value !== null && !isResultStale.value && !loading.value,
+  )
+
+  /**
+   * 当前仍有效的文法错误行号（用户修改出错文法文本后自动清除旧行高亮）。
+   */
+  const activeErrorLine = computed<number | undefined>(() => {
+    const err = errorState.value
+    if (!err || err.category !== 'invalid_grammar' || !err.errorLine) return undefined
+    if (err.grammarAtError !== grammarText.value) return undefined
+    return err.errorLine
+  })
+
+  const activeErrorLineMessage = computed<string>(() => {
+    if (!activeErrorLine.value || !errorState.value) return ''
+    return errorState.value.message
+  })
+
+  // 向后兼容便捷计算属性（均派生自唯一数据源 snapshot / errorState）
+  const response = computed<AnalyzeResponse | null>(() => matchedSnapshot.value?.response ?? null)
+  const responseMethod = computed<AnalysisMethod | null>(() => matchedSnapshot.value?.method ?? null)
+  const durationMs = computed<number | null>(() => matchedSnapshot.value?.durationMs ?? null)
+  const requestError = computed<string>(() => errorState.value?.message ?? '')
+  const isNetworkError = computed<boolean>(
+    () =>
+      errorState.value?.category === 'backend_offline' ||
+      errorState.value?.category === 'network_error',
+  )
 
   async function refreshHealth() {
     backendStatus.value = 'checking'
@@ -68,27 +143,36 @@ export function useAnalyzer() {
     activeController = controller
     const currentSeq = ++requestSeq
 
+    // 捕获本次请求的不可变输入快照
+    const reqMethod = method.value
+    const reqGrammar = grammarText.value
+    const reqInput = reqMethod === 'left-recursion' || reqMethod === 'factor' ? '' : inputText.value
+
     loading.value = true
-    requestError.value = ''
-    isNetworkError.value = false
+    errorState.value = null
     fileError.value = ''
 
-    const currentMethod = method.value
     try {
       const { data, durationMs: elapsed } = await analyzeGrammar(
         {
-          grammar: grammarText.value,
-          input: isTransformMethod.value ? '' : inputText.value,
-          method: currentMethod,
+          grammar: reqGrammar,
+          input: reqInput,
+          method: reqMethod,
         },
         controller.signal,
       )
       if (currentSeq !== requestSeq) {
         return
       }
-      response.value = data
-      responseMethod.value = currentMethod
-      durationMs.value = elapsed
+      snapshot.value = Object.freeze({
+        id: currentSeq,
+        method: reqMethod,
+        grammarText: reqGrammar,
+        inputText: reqInput,
+        response: data,
+        durationMs: elapsed,
+        timestamp: Date.now(),
+      })
       backendStatus.value = 'online'
       backendMessage.value = '后端已连接 (127.0.0.1:8081)'
     } catch (err) {
@@ -98,18 +182,33 @@ export function useAnalyzer() {
       if (currentSeq !== requestSeq) {
         return
       }
-      response.value = null
-      responseMethod.value = null
-      durationMs.value = null
+      // 清除过时或不匹配的旧快照，确保界面完整反映本次失败诊断
+      snapshot.value = null
       if (err instanceof ApiError) {
-        requestError.value = err.message
-        isNetworkError.value = err.isNetworkError
-        if (err.isNetworkError) {
+        const desc = describeApiError(err)
+        errorState.value = {
+          category: err.category,
+          title: desc.title,
+          message: err.message,
+          recoveryHint: desc.recoveryHint,
+          status: err.status,
+          errorCode: err.errorCode,
+          errorLine: err.errorLine,
+          grammarAtError: reqGrammar,
+        }
+        if (err.category === 'backend_offline' || err.category === 'network_error') {
           backendStatus.value = 'offline'
           backendMessage.value = err.message
         }
       } else {
-        requestError.value = err instanceof Error ? err.message : '未知请求错误'
+        errorState.value = {
+          category: 'network_error',
+          title: '未知请求错误',
+          message: err instanceof Error ? err.message : '未知请求错误',
+          recoveryHint: '请检查控制台输出后重试。',
+          status: 0,
+          grammarAtError: reqGrammar,
+        }
       }
     } finally {
       if (currentSeq === requestSeq) {
@@ -124,6 +223,8 @@ export function useAnalyzer() {
     grammarText.value = example.grammar
     inputText.value = example.input
     fileError.value = ''
+    importedFileName.value = ''
+    errorState.value = null
     if (autoRun) {
       void runAnalysis()
     }
@@ -132,14 +233,18 @@ export function useAnalyzer() {
   function selectMethod(next: AnalysisMethod, autoRun = true) {
     if (method.value === next) return
     method.value = next
+    errorState.value = null
     if (autoRun && grammarText.value.trim()) {
       void runAnalysis()
     }
   }
 
   function applyTransformedGrammar(newGrammarText: string, nextMethod: AnalysisMethod = 'll1') {
+    // 禁止对已过期或不匹配的变换结果执行应用操作
+    if (!canInteractWithSnapshot.value) return
     grammarText.value = newGrammarText
     selectedExampleId.value = ''
+    importedFileName.value = ''
     method.value = nextMethod
     void runAnalysis()
   }
@@ -174,13 +279,14 @@ export function useAnalyzer() {
         fileError.value = `文件 "${file.name}" 仅包含空白字符`
         return false
       }
-      // 简单检测二进制 NUL 字节
       if (content.includes('\u0000')) {
         fileError.value = `文件 "${file.name}" 包含二进制内容，请提供 UTF-8 纯文本`
         return false
       }
       grammarText.value = content.replace(/\r\n/g, '\n').trim()
       selectedExampleId.value = ''
+      importedFileName.value = file.name
+      errorState.value = null
       return true
     } catch {
       fileError.value = `读取文件 "${file.name}" 失败`
@@ -196,11 +302,10 @@ export function useAnalyzer() {
     grammarText.value = ''
     inputText.value = ''
     selectedExampleId.value = ''
-    response.value = null
-    responseMethod.value = null
-    requestError.value = ''
+    importedFileName.value = ''
+    snapshot.value = null
+    errorState.value = null
     fileError.value = ''
-    durationMs.value = null
     loading.value = false
   }
 
@@ -217,7 +322,19 @@ export function useAnalyzer() {
     grammarText,
     inputText,
     selectedExampleId,
+    importedFileName,
     loading,
+    snapshot,
+    matchedSnapshot,
+    isMethodMismatch,
+    isGrammarDirty,
+    isInputDirty,
+    isResultStale,
+    staleReason,
+    canInteractWithSnapshot,
+    errorState,
+    activeErrorLine,
+    activeErrorLineMessage,
     durationMs,
     response,
     responseMethod,
