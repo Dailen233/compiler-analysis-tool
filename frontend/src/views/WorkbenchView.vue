@@ -1462,8 +1462,8 @@ onUnmounted(() => {
 }
 
 .analysis-pane.is-compact-adaptive {
-  flex: 0 1 auto;
-  max-height: 54%;
+  flex: 0 0 auto;
+  max-height: 58%;
 }
 
 .analysis-pane.is-stale-surface {
@@ -1486,7 +1486,7 @@ onUnmounted(() => {
 }
 
 .trace-pane-wrap.is-flex-grow {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 220px;
 }
 
