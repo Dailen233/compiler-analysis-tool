@@ -170,6 +170,20 @@ func TestAnalyzeValidationErrors(t *testing.T) {
 	if resp.InputError == "" || resp.Trace != nil {
 		t.Fatalf("expected inputError without trace, got %+v", resp)
 	}
+
+	// Invalid grammar returns errorCode and 1-based errorLine
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/analyze", strings.NewReader(`{"grammar":"S -> a\nA -> #","input":"a","method":"ll1"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid grammar, got %d", rec.Code)
+	}
+	var errResp AnalyzeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+		t.Fatal(err)
+	}
+	if errResp.ErrorCode != "invalid_grammar" || errResp.ErrorLine != 2 {
+		t.Fatalf("expected errorCode=invalid_grammar errorLine=2, got %+v", errResp)
+	}
 }
 
 func boolPtr(v bool) *bool { return &v }

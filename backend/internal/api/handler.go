@@ -27,6 +27,8 @@ type AnalyzeResponse struct {
 	Trace      *grammar.Trace   `json:"trace,omitempty"`
 	InputError string           `json:"inputError,omitempty"`
 	Error      string           `json:"error,omitempty"`
+	ErrorCode  string           `json:"errorCode,omitempty"`
+	ErrorLine  int              `json:"errorLine,omitempty"`
 }
 
 // HealthResponse 表示 /api/health 的响应体。
@@ -61,7 +63,10 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		writeJSON(w, http.StatusMethodNotAllowed, AnalyzeResponse{Error: "GET required"})
+		writeJSON(w, http.StatusMethodNotAllowed, AnalyzeResponse{
+			Error:     "GET required",
+			ErrorCode: "method_not_allowed",
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, HealthResponse{Status: "ok"})
@@ -86,13 +91,19 @@ func decodeRequest(w http.ResponseWriter, r *http.Request) (AnalyzeRequest, erro
 func (s *Server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		writeJSON(w, http.StatusMethodNotAllowed, AnalyzeResponse{Error: "POST required"})
+		writeJSON(w, http.StatusMethodNotAllowed, AnalyzeResponse{
+			Error:     "POST required",
+			ErrorCode: "method_not_allowed",
+		})
 		return
 	}
 
 	req, err := decodeRequest(w, r)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, AnalyzeResponse{Error: err.Error()})
+		writeJSON(w, http.StatusBadRequest, AnalyzeResponse{
+			Error:     err.Error(),
+			ErrorCode: "invalid_json",
+		})
 		return
 	}
 
@@ -101,18 +112,30 @@ func (s *Server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 	case "ll1", "operator", "lr0", "factor", "left-recursion":
 	default:
 		writeJSON(w, http.StatusBadRequest, AnalyzeResponse{
-			Error: "method 必须为 ll1、operator、lr0、factor 或 left-recursion",
+			Error:     "method 必须为 ll1、operator、lr0、factor 或 left-recursion",
+			ErrorCode: "invalid_method",
 		})
 		return
 	}
 
 	g, err := grammar.Parse(req.Grammar)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, AnalyzeResponse{Error: err.Error()})
+		resp := AnalyzeResponse{
+			Error:     err.Error(),
+			ErrorCode: "invalid_grammar",
+		}
+		var parseErr *grammar.ParseError
+		if errors.As(err, &parseErr) {
+			resp.ErrorLine = parseErr.Line
+		}
+		writeJSON(w, http.StatusBadRequest, resp)
 		return
 	}
 	if err := g.ValidateLimits(s.limits); err != nil {
-		writeJSON(w, http.StatusBadRequest, AnalyzeResponse{Error: err.Error()})
+		writeJSON(w, http.StatusBadRequest, AnalyzeResponse{
+			Error:     err.Error(),
+			ErrorCode: "grammar_limit_exceeded",
+		})
 		return
 	}
 

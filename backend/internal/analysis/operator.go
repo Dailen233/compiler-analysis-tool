@@ -194,23 +194,55 @@ func parseOperatorWithLimits(g grammar.Grammar, r OperatorResult, tokens []strin
 		a, b := stack[j].terminal, input[0]
 		if a == grammar.End && b == grammar.End {
 			if len(stack) == 2 && stack[1].nts != nil && stack[1].nts[g.Start] {
-				tr.Accept(snap, input, "接受")
+				tr.AcceptWithMeta(snap, input, "接受", &grammar.StepMeta{
+					Kind:          "accept",
+					LeftTerminal:  a,
+					RightTerminal: b,
+					Relation:      "=",
+				})
 				return tr
 			}
-			return reject("未归约至开始符号")
+			tr.RejectWithMeta(snap, input, "未归约至开始符号", &grammar.StepMeta{
+				Kind:          "reject",
+				LeftTerminal:  a,
+				RightTerminal: b,
+			})
+			return tr
 		}
 		rel := r.Table[a][b]
 		if len(rel) == 0 {
-			return reject(fmt.Sprintf("%s 与 %s 之间无优先关系", a, b))
+			tr.RejectWithMeta(snap, input, fmt.Sprintf("%s 与 %s 之间无优先关系", a, b), &grammar.StepMeta{
+				Kind:          "reject",
+				LeftTerminal:  a,
+				RightTerminal: b,
+			})
+			return tr
 		}
 		if len(rel) > 1 {
-			return inconclusive(fmt.Sprintf("%s 与 %s 存在多优先关系冲突", a, b))
+			tr.InconclusiveWithMeta(snap, input, fmt.Sprintf("%s 与 %s 存在多优先关系冲突", a, b), &grammar.StepMeta{
+				Kind:          "inconclusive",
+				LeftTerminal:  a,
+				RightTerminal: b,
+			})
+			return tr
 		}
 		if rel[0] == "<" || rel[0] == "=" {
 			if b == grammar.End {
-				return reject("不能移进结束标记")
+				tr.RejectWithMeta(snap, input, "不能移进结束标记", &grammar.StepMeta{
+					Kind:          "reject",
+					LeftTerminal:  a,
+					RightTerminal: b,
+					Relation:      rel[0],
+				})
+				return tr
 			}
-			tr.Add(snap, input, "移进 "+b+" ("+rel[0]+")")
+			tr.AddWithMeta(snap, input, "移进 "+b+" ("+rel[0]+")", &grammar.StepMeta{
+				Kind:          "shift",
+				Terminal:      b,
+				LeftTerminal:  a,
+				RightTerminal: b,
+				Relation:      rel[0],
+			})
 			stack = append(stack, opSymbol{terminal: b})
 			input = input[1:]
 			continue
@@ -264,10 +296,27 @@ func parseOperatorWithLimits(g grammar.Grammar, r OperatorResult, tokens []strin
 			}
 		}
 		if len(candidates) == 0 {
-			return reject("句柄无法匹配产生式")
+			tr.RejectWithMeta(snap, input, "句柄无法匹配产生式", &grammar.StepMeta{
+				Kind:          "reject",
+				LeftTerminal:  a,
+				RightTerminal: b,
+				Relation:      ">",
+				HandleStart:   grammar.IntPtr(j),
+				Handle:        opStack(handle),
+			})
+			return tr
 		}
 		unitClosure(g, candidates)
-		tr.Add(snap, input, "归约至 {"+strings.Join(candidates.Sorted(), ",")+"}")
+		reducedList := candidates.Sorted()
+		tr.AddWithMeta(snap, input, "归约至 {"+strings.Join(reducedList, ",")+"}", &grammar.StepMeta{
+			Kind:          "reduce",
+			LeftTerminal:  a,
+			RightTerminal: b,
+			Relation:      ">",
+			HandleStart:   grammar.IntPtr(j),
+			Handle:        opStack(handle),
+			ReducedTo:     reducedList,
+		})
 		stack = append(stack[:j], opSymbol{nts: candidates})
 	}
 	return inconclusive(fmt.Sprintf("分析达到步数上限 %d", limits.MaxSteps))

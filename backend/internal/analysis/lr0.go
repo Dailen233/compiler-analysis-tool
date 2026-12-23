@@ -191,10 +191,6 @@ func parseLR0WithLimits(r LR0Result, tokens []string, limits grammar.TraceLimits
 		}
 		return out
 	}
-	reject := func(s string) grammar.Trace {
-		tr.Reject(snapshot(), input, s)
-		return tr
-	}
 	inconclusive := func(s string) grammar.Trace {
 		tr.Inconclusive(snapshot(), input, s)
 		return tr
@@ -211,16 +207,32 @@ func parseLR0WithLimits(r LR0Result, tokens []string, limits grammar.TraceLimits
 			return tr
 		}
 		state := states[len(states)-1]
-		cell := r.Action[state][input[0]]
+		lookahead := input[0]
+		cell := r.Action[state][lookahead]
 		if len(cell) == 0 {
-			return reject(fmt.Sprintf("ACTION[%d,%s] 无可用动作", state, input[0]))
+			tr.RejectWithMeta(snap, input, fmt.Sprintf("ACTION[%d,%s] 无可用动作", state, lookahead), &grammar.StepMeta{
+				Kind:     "reject",
+				State:    grammar.IntPtr(state),
+				Terminal: lookahead,
+			})
+			return tr
 		}
 		if len(cell) > 1 {
-			return inconclusive(fmt.Sprintf("ACTION[%d,%s] 存在多动作冲突", state, input[0]))
+			tr.InconclusiveWithMeta(snap, input, fmt.Sprintf("ACTION[%d,%s] 存在多动作冲突", state, lookahead), &grammar.StepMeta{
+				Kind:     "inconclusive",
+				State:    grammar.IntPtr(state),
+				Terminal: lookahead,
+			})
+			return tr
 		}
 		act := cell[0]
 		if act == "acc" {
-			tr.Accept(snap, input, "接受")
+			tr.AcceptWithMeta(snap, input, "接受", &grammar.StepMeta{
+				Kind:       "accept",
+				State:      grammar.IntPtr(state),
+				Terminal:   lookahead,
+				ActionCode: act,
+			})
 			return tr
 		}
 		n, err := strconv.Atoi(act[1:])
@@ -228,8 +240,15 @@ func parseLR0WithLimits(r LR0Result, tokens []string, limits grammar.TraceLimits
 			return inconclusive("动作格式非法: " + act)
 		}
 		if act[0] == 's' {
-			tr.Add(snap, input, "移进 "+act)
-			syms = append(syms, input[0])
+			tr.AddWithMeta(snap, input, "移进 "+act, &grammar.StepMeta{
+				Kind:             "shift",
+				State:            grammar.IntPtr(state),
+				NextState:        grammar.IntPtr(n),
+				Terminal:         lookahead,
+				TransitionSymbol: lookahead,
+				ActionCode:       act,
+			})
+			syms = append(syms, lookahead)
 			states = append(states, n)
 			input = input[1:]
 		} else if act[0] == 'r' {
@@ -241,13 +260,24 @@ func parseLR0WithLimits(r LR0Result, tokens []string, limits grammar.TraceLimits
 			if k > len(syms) {
 				return inconclusive("归约长度超出栈")
 			}
-			tr.Add(snap, input, "归约 "+p.String())
-			syms = syms[:len(syms)-k]
-			states = states[:len(states)-k]
-			next, ok := r.Goto[states[len(states)-1]][p.Left]
+			gotoFrom := states[len(states)-1-k]
+			next, ok := r.Goto[gotoFrom][p.Left]
 			if !ok {
 				return inconclusive("GOTO 缺失")
 			}
+			tr.AddWithMeta(snap, input, "归约 "+p.String(), &grammar.StepMeta{
+				Kind:             "reduce",
+				State:            grammar.IntPtr(state),
+				GotoFromState:    grammar.IntPtr(gotoFrom),
+				NextState:        grammar.IntPtr(next),
+				Terminal:         lookahead,
+				Nonterminal:      p.Left,
+				Production:       grammar.IntPtr(n),
+				TransitionSymbol: p.Left,
+				ActionCode:       act,
+			})
+			syms = syms[:len(syms)-k]
+			states = states[:len(states)-k]
 			syms = append(syms, p.Left)
 			states = append(states, next)
 		} else {

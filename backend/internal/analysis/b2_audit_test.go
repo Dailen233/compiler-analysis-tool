@@ -207,6 +207,79 @@ func TestB2TraceResourceLimits(t *testing.T) {
 	}
 }
 
+// TestB5StepMetadataSemantics 验证三大分析器的结构化 StepMeta 字段与快照时间语义（动作前状态）。
+func TestB5StepMetadataSemantics(t *testing.T) {
+	// 1. LL(1)
+	gLL := mustGrammar(t, exprLL)
+	rLL := LL1(gLL)
+	trLL := ParseLL1(gLL, rLL, mustTokens(t, gLL, "id + id"))
+	if trLL.Status != grammar.TraceAccepted || len(trLL.Steps) == 0 {
+		t.Fatalf("expected accepted LL1 trace, got %+v", trLL)
+	}
+	firstStep := trLL.Steps[0]
+	if firstStep.Meta == nil || firstStep.Meta.Kind != "expand" || firstStep.Meta.Nonterminal != "E" || firstStep.Meta.Terminal != "id" || firstStep.Meta.Production == nil || *firstStep.Meta.Production != 0 {
+		t.Fatalf("unexpected LL1 step 1 meta: %+v", firstStep.Meta)
+	}
+	// 验证动作前快照语义：step 1 的栈顶必须是 E，尚未展开为 T E'
+	if firstStep.Stack[len(firstStep.Stack)-1] != "E" {
+		t.Fatalf("expected pre-action stack top E, got %v", firstStep.Stack)
+	}
+
+	// 2. Operator
+	gOp := mustGrammar(t, exprOP)
+	rOp := Operator(gOp)
+	trOp := ParseOperator(gOp, rOp, mustTokens(t, gOp, "id + id"))
+	if trOp.Status != grammar.TraceAccepted {
+		t.Fatalf("expected accepted operator trace, got %+v", trOp)
+	}
+	var sawShift, sawReduce bool
+	for _, s := range trOp.Steps {
+		if s.Meta == nil {
+			t.Fatalf("operator step %d missing meta", s.Number)
+		}
+		if s.Meta.Kind == "shift" && s.Meta.LeftTerminal == "#" && s.Meta.RightTerminal == "id" && s.Meta.Relation == "<" {
+			sawShift = true
+		}
+		if s.Meta.Kind == "reduce" && s.Meta.Relation == ">" && s.Meta.HandleStart != nil && len(s.Meta.Handle) > 0 && len(s.Meta.ReducedTo) > 0 {
+			sawReduce = true
+		}
+	}
+	if !sawShift || !sawReduce {
+		t.Fatalf("expected structured shift and reduce meta in operator trace (shift=%v reduce=%v)", sawShift, sawReduce)
+	}
+
+	// 3. LR(0)
+	gLR := mustGrammar(t, "S -> C C\nC -> c C | d")
+	rLR := LR0(gLR)
+	trLR := ParseLR0(rLR, mustTokens(t, gLR, "c d d"))
+	if trLR.Status != grammar.TraceAccepted {
+		t.Fatalf("expected accepted LR0 trace, got %+v", trLR)
+	}
+	var sawLRShift, sawLRReduce, sawLRAccept bool
+	for _, s := range trLR.Steps {
+		if s.Meta == nil {
+			t.Fatalf("LR0 step %d missing meta", s.Number)
+		}
+		switch s.Meta.Kind {
+		case "shift":
+			if s.Meta.State != nil && s.Meta.NextState != nil && s.Meta.TransitionSymbol == s.Meta.Terminal && strings.HasPrefix(s.Meta.ActionCode, "s") {
+				sawLRShift = true
+			}
+		case "reduce":
+			if s.Meta.State != nil && s.Meta.GotoFromState != nil && s.Meta.NextState != nil && s.Meta.Production != nil && s.Meta.TransitionSymbol == s.Meta.Nonterminal && strings.HasPrefix(s.Meta.ActionCode, "r") {
+				sawLRReduce = true
+			}
+		case "accept":
+			if s.Meta.State != nil && s.Meta.ActionCode == "acc" {
+				sawLRAccept = true
+			}
+		}
+	}
+	if !sawLRShift || !sawLRReduce || !sawLRAccept {
+		t.Fatalf("missing structured LR0 meta (shift=%v reduce=%v accept=%v)", sawLRShift, sawLRReduce, sawLRAccept)
+	}
+}
+
 // TestB2ExactLL1Sets 验证经典表达式文法的完整 FIRST、FOLLOW、SELECT 集合与手算完全一致。
 func TestB2ExactLL1Sets(t *testing.T) {
 	g := mustGrammar(t, exprLL)

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Compiler Analysis Tool API
-  version: 0.3.0
+  version: 0.4.0
   description: |
     面向编译原理教学与实验的语法分析组合工具后端 HTTP API（纯 Go 标准库实现）。
 
@@ -133,6 +133,19 @@ components:
       properties:
         error:
           type: string
+        errorCode:
+          type: string
+          enum:
+            - method_not_allowed
+            - invalid_json
+            - invalid_method
+            - invalid_grammar
+            - grammar_limit_exceeded
+          description: 结构化错误分类码（可选）
+        errorLine:
+          type: integer
+          minimum: 1
+          description: 当 errorCode 为 invalid_grammar 时，指示出错的 1-based 文法行号（可选）
 
     AnalysisMethod:
       type: string
@@ -354,6 +367,61 @@ components:
         - rejected
         - inconclusive
 
+    StepMeta:
+      type: object
+      required: [kind]
+      description: |
+        分析步骤的结构化语义元数据（可选）。
+        时间语义约定：每一步的 stack 与 input 均为执行该步骤 action 之前的状态快照。
+      properties:
+        kind:
+          type: string
+          enum: [expand, match, shift, reduce, accept, reject, inconclusive]
+        nonterminal:
+          type: string
+          description: LL(1) 当前栈顶非终结符，或 LR(0) 归约产生式左部
+        terminal:
+          type: string
+          description: 当前输入终结符（或 #）
+        production:
+          type: integer
+          description: LL(1) 产生式索引或 LR(0) 增广产生式索引
+        leftTerminal:
+          type: string
+          description: 算符优先栈顶最右终结符 a
+        rightTerminal:
+          type: string
+          description: 算符优先当前输入终结符 b
+        relation:
+          type: string
+          enum: ["<", "=", ">"]
+        handleStart:
+          type: integer
+          description: 算符优先待归约句柄在执行前 stack 中的起始索引
+        handle:
+          type: array
+          items:
+            type: string
+        reducedTo:
+          type: array
+          items:
+            type: string
+        state:
+          type: integer
+          description: LR(0) 执行动作前的栈顶状态编号
+        nextState:
+          type: integer
+          description: LR(0) 移进或归约 GOTO 后的目标状态编号
+        gotoFromState:
+          type: integer
+          description: LR(0) 归约弹栈后查询 GOTO 的源状态编号
+        transitionSymbol:
+          type: string
+          description: LR(0) 自动机上实际发生转移的符号
+        actionCode:
+          type: string
+          description: LR(0) ACTION 动作码（如 s1、r3、acc）
+
     TraceStep:
       type: object
       required: [number, stack, input, action]
@@ -370,6 +438,8 @@ components:
             type: string
         action:
           type: string
+        meta:
+          $ref: '#/components/schemas/StepMeta'
 
     Trace:
       type: object
@@ -406,3 +476,7 @@ components:
           description: 输入符号串词法错误或超长诊断
         error:
           type: string
+        errorCode:
+          type: string
+        errorLine:
+          type: integer

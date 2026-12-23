@@ -141,31 +141,54 @@ func parseLL1WithLimits(g grammar.Grammar, r LL1Result, tokens []string, limits 
 		}
 		top, a := stack[len(stack)-1], input[0]
 		if top == grammar.End && a == grammar.End {
-			t.Accept(stack, input, "接受")
+			t.AcceptWithMeta(stack, input, "接受", &grammar.StepMeta{
+				Kind:     "accept",
+				Terminal: a,
+			})
 			return t
 		}
 		if g.IsNT(top) {
 			cell := r.Table[top][a]
 			if len(cell) == 0 {
-				t.Reject(stack, input, fmt.Sprintf("M[%s,%s] 无可用产生式", top, a))
+				t.RejectWithMeta(stack, input, fmt.Sprintf("M[%s,%s] 无可用产生式", top, a), &grammar.StepMeta{
+					Kind:        "reject",
+					Nonterminal: top,
+					Terminal:    a,
+				})
 				return t
 			}
 			if len(cell) > 1 {
-				t.Inconclusive(stack, input, fmt.Sprintf("M[%s,%s] 存在多候选冲突", top, a))
+				t.InconclusiveWithMeta(stack, input, fmt.Sprintf("M[%s,%s] 存在多候选冲突", top, a), &grammar.StepMeta{
+					Kind:        "inconclusive",
+					Nonterminal: top,
+					Terminal:    a,
+				})
 				return t
 			}
-			p := g.Productions[cell[0]]
-			t.Add(stack, input, p.String())
+			prodIdx := cell[0]
+			p := g.Productions[prodIdx]
+			t.AddWithMeta(stack, input, p.String(), &grammar.StepMeta{
+				Kind:        "expand",
+				Nonterminal: top,
+				Terminal:    a,
+				Production:  grammar.IntPtr(prodIdx),
+			})
 			stack = stack[:len(stack)-1]
 			for j := len(p.Right) - 1; j >= 0; j-- {
 				stack = append(stack, p.Right[j])
 			}
 		} else {
 			if top != a {
-				t.Reject(stack, input, fmt.Sprintf("期望 %s，实际 %s", top, a))
+				t.RejectWithMeta(stack, input, fmt.Sprintf("期望 %s，实际 %s", top, a), &grammar.StepMeta{
+					Kind:     "reject",
+					Terminal: a,
+				})
 				return t
 			}
-			t.Add(stack, input, "匹配 "+a)
+			t.AddWithMeta(stack, input, "匹配 "+a, &grammar.StepMeta{
+				Kind:     "match",
+				Terminal: a,
+			})
 			stack = stack[:len(stack)-1]
 			input = input[1:]
 		}

@@ -178,6 +178,19 @@ func (g Grammar) ValidateLimits(limits Limits) error {
 	return nil
 }
 
+// ParseError 表示文法解析错误，携带可选的 1-based 行号以便编辑器精确定位。
+type ParseError struct {
+	Line    int
+	Message string
+}
+
+func (e *ParseError) Error() string {
+	if e.Line > 0 {
+		return fmt.Sprintf("第 %d 行：%s", e.Line, e.Message)
+	}
+	return e.Message
+}
+
 // Parse 解析文本形式的上下文无关文法。
 func Parse(text string) (Grammar, error) {
 	g := Grammar{
@@ -194,11 +207,11 @@ func Parse(text string) (Grammar, error) {
 		line = strings.ReplaceAll(line, "→", "->")
 		parts := strings.Split(line, "->")
 		if len(parts) != 2 {
-			return Grammar{}, fmt.Errorf("第 %d 行：需要一个 ->", i+1)
+			return Grammar{}, &ParseError{Line: i + 1, Message: "需要一个 ->"}
 		}
 		lhs := strings.TrimSpace(parts[0])
 		if len(strings.Fields(lhs)) != 1 || lhs == Epsilon || lhs == End || strings.Contains(lhs, "|") {
-			return Grammar{}, fmt.Errorf("第 %d 行：非法产生式左部", i+1)
+			return Grammar{}, &ParseError{Line: i + 1, Message: "非法产生式左部"}
 		}
 		if !Contains(g.Nonterminals, lhs) {
 			g.Nonterminals = append(g.Nonterminals, lhs)
@@ -209,13 +222,13 @@ func Parse(text string) (Grammar, error) {
 		for _, alt := range strings.Split(parts[1], "|") {
 			syms := strings.Fields(alt)
 			if len(syms) == 0 {
-				return Grammar{}, fmt.Errorf("第 %d 行：空产生式请写 ε", i+1)
+				return Grammar{}, &ParseError{Line: i + 1, Message: "空产生式请写 ε"}
 			}
 			if len(syms) == 1 && syms[0] == Epsilon {
 				syms = []string{}
 			}
 			if Contains(syms, Epsilon) || Contains(syms, End) {
-				return Grammar{}, fmt.Errorf("第 %d 行：ε 必须单独出现，# 是保留符号", i+1)
+				return Grammar{}, &ParseError{Line: i + 1, Message: "ε 必须单独出现，# 是保留符号"}
 			}
 			key := lhs + " -> " + strings.Join(syms, " ")
 			if seen.Add(key) {
@@ -224,7 +237,7 @@ func Parse(text string) (Grammar, error) {
 		}
 	}
 	if g.Start == "" {
-		return Grammar{}, fmt.Errorf("文法不能为空")
+		return Grammar{}, &ParseError{Line: 1, Message: "文法不能为空"}
 	}
 	for _, p := range g.Productions {
 		for _, s := range p.Right {
@@ -266,12 +279,38 @@ func (g Grammar) Tokens(input string) ([]string, error) {
 	return toks, nil
 }
 
-// Step 表示语法分析过程中的单步快照。
+// StepMeta 描述分析步骤的结构化语义，供前端可靠联动表格、项目集与自动机，避免解析自然语言动作文本。
+// 时间语义约定：每一步的 Stack 与 Input 均为执行该步骤 Action 之前的状态快照。
+type StepMeta struct {
+	Kind             string   `json:"kind"`
+	Nonterminal      string   `json:"nonterminal,omitempty"`
+	Terminal         string   `json:"terminal,omitempty"`
+	Production       *int     `json:"production,omitempty"`
+	LeftTerminal     string   `json:"leftTerminal,omitempty"`
+	RightTerminal    string   `json:"rightTerminal,omitempty"`
+	Relation         string   `json:"relation,omitempty"`
+	HandleStart      *int     `json:"handleStart,omitempty"`
+	Handle           []string `json:"handle,omitempty"`
+	ReducedTo        []string `json:"reducedTo,omitempty"`
+	State            *int     `json:"state,omitempty"`
+	NextState        *int     `json:"nextState,omitempty"`
+	GotoFromState    *int     `json:"gotoFromState,omitempty"`
+	TransitionSymbol string   `json:"transitionSymbol,omitempty"`
+	ActionCode       string   `json:"actionCode,omitempty"`
+}
+
+// IntPtr 返回整数指针的便捷辅助函数。
+func IntPtr(v int) *int {
+	return &v
+}
+
+// Step 表示语法分析过程中的单步快照（Stack 与 Input 为执行 Action 前的状态）。
 type Step struct {
-	Number int      `json:"number"`
-	Stack  []string `json:"stack"`
-	Input  []string `json:"input"`
-	Action string   `json:"action"`
+	Number int       `json:"number"`
+	Stack  []string  `json:"stack"`
+	Input  []string  `json:"input"`
+	Action string    `json:"action"`
+	Meta   *StepMeta `json:"meta,omitempty"`
 }
 
 // Trace 表示完整的语法分析执行轨迹。
@@ -285,37 +324,58 @@ type Trace struct {
 
 // Add 记录一步分析快照。
 func (t *Trace) Add(stack, input []string, action string) {
+	t.AddWithMeta(stack, input, action, nil)
+}
+
+// AddWithMeta 记录一步带结构化元数据的分析快照。
+func (t *Trace) AddWithMeta(stack, input []string, action string, meta *StepMeta) {
 	t.totalSymbols += len(stack) + len(input)
 	t.Steps = append(t.Steps, Step{
 		Number: len(t.Steps) + 1,
 		Stack:  Clone(stack),
 		Input:  Clone(input),
 		Action: action,
+		Meta:   meta,
 	})
 }
 
 // Accept 标记输入串被文法接受并追加最终步骤。
 func (t *Trace) Accept(stack, input []string, action string) {
+	t.AcceptWithMeta(stack, input, action, &StepMeta{Kind: "accept"})
+}
+
+// AcceptWithMeta 标记接受并记录结构化元数据。
+func (t *Trace) AcceptWithMeta(stack, input []string, action string, meta *StepMeta) {
 	t.Status = TraceAccepted
 	t.Accepted = true
 	t.Error = ""
-	t.Add(stack, input, action)
+	t.AddWithMeta(stack, input, action, meta)
 }
 
 // Reject 标记输入串因语法错误被拒绝并追加最终步骤。
 func (t *Trace) Reject(stack, input []string, reason string) {
+	t.RejectWithMeta(stack, input, reason, &StepMeta{Kind: "reject"})
+}
+
+// RejectWithMeta 标记拒绝并记录结构化元数据。
+func (t *Trace) RejectWithMeta(stack, input []string, reason string, meta *StepMeta) {
 	t.Status = TraceRejected
 	t.Accepted = false
 	t.Error = reason
-	t.Add(stack, input, "拒绝: "+reason)
+	t.AddWithMeta(stack, input, "拒绝: "+reason, meta)
 }
 
 // Inconclusive 标记因文法冲突或资源超限而无法完成确定性分析。
 func (t *Trace) Inconclusive(stack, input []string, reason string) {
+	t.InconclusiveWithMeta(stack, input, reason, &StepMeta{Kind: "inconclusive"})
+}
+
+// InconclusiveWithMeta 标记无法判定并记录结构化元数据。
+func (t *Trace) InconclusiveWithMeta(stack, input []string, reason string, meta *StepMeta) {
 	t.Status = TraceInconclusive
 	t.Accepted = false
 	t.Error = reason
-	t.Add(stack, input, "中止: "+reason)
+	t.AddWithMeta(stack, input, "中止: "+reason, meta)
 }
 
 // Fail 为兼容旧调用保留，语义等价于 Reject。
