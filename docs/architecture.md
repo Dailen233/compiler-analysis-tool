@@ -95,8 +95,12 @@ backend/
 - 预测分析表、算符优先表、LR(0) ACTION 表的单元格均为数组，用于完整保留所有冲突候选。
 - 产生式编号从 `0` 开始；LR(0) 结果中的 `productions[0]` 为增广产生式。
 - `trace.steps[].stack` 从左到右表示栈底到栈顶；`input` 最左端为当前待读入符号。
-- **B2/B3 API 变更说明**：
+- **B2/B3/B5 API 变更说明**：
   - 响应结构保持向后兼容：`trace` 新增 `status` 字段（`"accepted"` | `"rejected"` | `"inconclusive"`），同时保留原有 `trace.accepted` 布尔字段（仅当 `status == "accepted"` 时为 `true`）。
   - 输入规模约束较 B1 有所收紧：`ValidateLimits` 新增单条产生式右部长度（64）与文法总符号数（2000）限制，超限时 `/api/analyze` 返回 `400` 与具体超限项说明。
   - 终止快照截断契约：当分析过程触发栈深度（2000）或累计轨迹符号规模（200000）上限时，最终 `inconclusive` 终止步骤的 `stack`/`input` 快照按剩余预算截断（以 `"..."` 标记），严格保证累计轨迹规模与栈深度不越界。
+  - **B5（OpenAPI v0.4.0）结构化联动与诊断扩展（全可选字段，向后兼容）**：
+    - `trace.steps[].meta`（`StepMeta`）：提供各分析器执行当下的真实结构化元数据（`kind`、`nonterminal`、`terminal`、`production`、`leftTerminal`、`rightTerminal`、`relation`、`handleStart`、`handle`、`reducedTo`、`state`、`nextState`、`gotoFromState`、`transitionSymbol`、`actionCode`），支撑前端可靠联动表格、项目集与自动机，杜绝脆弱的动作字符串正则解析。
+    - 时间语义明确约定：`trace.steps[i].stack` 与 `trace.steps[i].input` 均为**执行该步 `action` 之前**的分析栈与剩余输入快照。
+    - 错误响应新增可选 `errorCode`（`invalid_grammar` / `grammar_limit_exceeded` / `invalid_json` / `invalid_method` / `method_not_allowed`）与 1-based `errorLine` 字段，供 CodeMirror 编辑器精确定位错误行。
   - 完整 OpenAPI 契约见 `docs/api/openapi.yaml`。

@@ -113,10 +113,35 @@ B2 阶段基于 B1 已验收提交 `f1e173fe9b2fdea2768c6ef7e36d344787fc5736` �
 - `go test -cover ./...`：`internal/analysis`: 91.3%，`internal/api`: 95.8%，`internal/grammar`: 61.3%，`cmd/server`: 0.0%
 - HTTP API 冒烟测试：验证 `status` 三态响应（`accepted` / `rejected` / `inconclusive`）、左递归无递归短路、非法文法/超限请求 `400` 与优雅退出。
 
-## 6. 已知局限与后续规划
+## 6. B5 阶段：结果一致性修复、交互可视化与多分辨率真实浏览器验收
 
-- 标准有序左递归消除仍不支持需要消空预处理才能暴露的可空前缀左递归（如 `S -> A S a | b; A -> ε`），当前已明确检测并报错提示手工改写。
+### 6.1 B4 独立验收问题修复与实证
+
+- **结果一致性（B5-1 3.1）**：
+  - 修复前（`private/evidence/b5_before_fix.log`）：`b5_consistency_repro.test.ts` 复现修改输入或切换算法后旧结果未标记过期、且不同算法结果/轨迹可能错位的问题。
+  - 修复后（`private/evidence/b5_after_fix.log`）：引入不可变 `AnalysisSnapshot` 单一数据源；编辑文法/输入串立即置 `isResultStale = true` 并禁用回放与「载入改写文法」；切换算法且未重新运行时 `matchedSnapshot` 为 `null`，彻底杜绝跨算法混显。
+- **精细错误分类与行诊断（B5-1 3.2）**：
+  - 后端 `grammar.Parse` 返回携带 1-based `Line` 的 `ParseError`，`/api/analyze` 返回可选 `errorCode` 与 `errorLine`。
+  - 前端 `ApiError` 精准区分 `backend_offline`（含 Vite proxy 上游断开导致的 HTTP 5xx 非 JSON）、`network_error`、`server_error`、`invalid_grammar`、`input_lexical_error`、`parse_rejected`、`inconclusive`；离线实测截图中明确展示「后端服务不可用」与「重新连接并分析」恢复入口。
+
+### 6.2 后端结构化元数据与前端测试覆盖
+
+- 后端新增 `TestB5StepMetadataSemantics`（覆盖 LL(1) / 算符优先 / LR(0) 真实 `StepMeta` 与动作前快照语义）及 `handler_test.go` 的 `errorCode`/`errorLine` 断言。
+- 前端新增 `b5_consistency_repro.test.ts` 与 `b5_features.test.ts`（总计 14/14 Vitest 测试通过），覆盖请求竞态、过期拦截、7 类错误分类、回放状态机与定时器清理、自动机节点/自环/平行边/规模保护、三大算法数据联动及可折叠布局。
+
+### 6.3 真实多分辨率 Chrome 浏览器验收（零模拟数据）
+
+在真实 Go 后端（`127.0.0.1:8081`）+ Vite 前端（`127.0.0.1:5173`）联调下，通过无头 Google Chrome + CDP 实测（日志保存于 `private/evidence/b5_browser_acceptance_online.log` 与 `private/evidence/b5_browser_acceptance_offline.log`）：
+
+- 实测 CSS viewport 与 `devicePixelRatio`：
+  - `1280×800` (`dpr=1`)：`scrollWidth === clientWidth === 1280`，无横向溢出。
+  - `1920×1080` (`dpr=1`)：`scrollWidth === clientWidth === 1920`，无横向溢出。
+  - `2560×1600` (`dpr=1`)：`scrollWidth === clientWidth === 2560`，无横向溢出。
+- 实测通过全部 15+ 场景：默认 LL(1) 工作台、LL(1) 逐步回放与预测表联动、LL(1) 非法串拒绝与冲突无法判定、修改输入后过期横条与禁用回放、算符优先句柄高亮与矩阵联动、LR(0) 自动机拓扑图与节点/项目集/ACTION-GOTO 表联动、左栏折叠与真实拖动调宽（`368px → 448px`）、左递归消除/左公因子提取自动收起轨迹区、非法文法 CodeMirror 行高亮与诊断、真实本地 `.cfg` 文件上传（`DOM.setFileInputFiles`）、深浅主题切换、以及停掉后端后的离线诊断展示；在线全流程零控制台错误。
+
+## 7. 已知局限与后续规划
+
+- 标准有序左递归消除不支持需要消空预处理才能暴露的可空前缀左递归（如 `S -> A S a | b; A -> ε`），当前已明确检测并报错提示手工改写。
 - 左公因子提取仅针对同一非终结符的直接公共前缀，不自动展开间接左公因子。
-- 有界语言枚举仅验证有限长度短串集合等价，非形式化证明。
-- `cmd/server` 进程启动装配尚未编写独立单测（已通过实时进程 HTTP 冒烟测试验证）。
-- 下一阶段将实现 Vue 3 + TypeScript 前端界面，并开展前后端联调验收。
+- 语法树 / 归约树可视化因算符优先非终结符候选集合存在多义合并情形，按本阶段规范暂缓，以免展示与真实推导不一致的伪语法树。
+- `cmd/server` 进程启动装配尚未编写独立单测（已通过实时进程 HTTP 冒烟与真实浏览器联调验证）。
