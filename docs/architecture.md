@@ -75,9 +75,10 @@ backend/
   },
   "result": { "...": "依 method 返回对应结构" },
   "trace": {
+    "status": "accepted",
     "accepted": true,
     "steps": [
-      {"number": 1, "stack": ["0"], "input": ["c", "d", "d", "#"], "action": "移进 s3"}
+      {"number": 1, "stack": ["0"], "input": ["c", "d", "d", "#"], "action": "移进 s1"}
     ]
   }
 }
@@ -88,9 +89,13 @@ backend/
 - 非法 JSON / 未知字段 / 非法 `method` / 非法文法 / 超出规模限制：`400`，`{"error": "..."}`。
 - 文法合法但待分析输入串存在未知终结符或超长：`200`，仍返回 `grammar` 与静态分析 `result`，通过 `inputError` 字段说明输入错误且省略 `trace`。
 
-## 3. 数据表示约定
+## 3. 数据表示约定与 API 变更说明（B2）
 
 - 集合（`FIRST`、`FOLLOW`、`SELECT`、`FIRSTVT`、`LASTVT`）序列化为 JSON object（`{"id": true}`）。
 - 预测分析表、算符优先表、LR(0) ACTION 表的单元格均为数组，用于完整保留所有冲突候选。
 - 产生式编号从 `0` 开始；LR(0) 结果中的 `productions[0]` 为增广产生式。
 - `trace.steps[].stack` 从左到右表示栈底到栈顶；`input` 最左端为当前待读入符号。
+- **B2 API 向后兼容增量变更**：
+  - `trace` 新增 `status` 字段，取值为 `"accepted"` | `"rejected"` | `"inconclusive"`，用于明确区分“输入串接受”、“输入串非法拒绝”与“文法冲突/资源超限无法确定性分析”。
+  - 保留原有 `trace.accepted` 布尔字段（仅当 `status == "accepted"` 时为 `true`），完全兼容 B1 客户端。
+  - `ValidateLimits` 新增单条产生式右部长度（64）与文法总符号数（2000）校验，超限时 `/api/analyze` 返回 `400` 与具体超限项说明。

@@ -78,9 +78,45 @@
 
 > 注：`TestAuditLR0CyclicUnitReductionStepLimit` 针对环状单元产生式 `S -> A; A -> B; B -> A | a` 在构造 LR(0) 表阶段即触发归约/归约冲突（`ACTION[3,a]: [r1 r3]`）而被安全拦截，因此在确定性执行前预期 `SKIP`。
 
-## 5. 已知局限与后续规划
+## 5. B2 阶段核心算法正确性完善与验证
 
-- 标准有序左递归消除不支持需要消空预处理才能暴露的可空前缀左递归（如 `S -> A S a | b; A -> ε`），当前已明确检测并报错提示手工改写。
-- 左公因子提取当前仅针对同一非终结符的直接公共前缀，不自动展开间接左公因子。
-- `cmd/server` 主函数进程启动逻辑尚未单独编写进程级单测（已通过 HTTP API 冒烟测试验证）。
-- 下一阶段（B2）将实现 Vue 3 + TypeScript 前端界面，并补充端到端联调测试。
+B2 阶段基于 B1 已验收提交 `f1e173fe9b2fdea2768c6ef7e36d344787fc5736` 创建 `feat/algorithm-hardening` 分支开展深度审计与加固。
+
+### 5.1 新发现的真实缺陷（修复前日志：`private/evidence/b2_before_fix.log`）
+
+- **B2-DEF-01（无左递归文法冗余全量展开）**：`EliminateLeftRecursion` 在 `LeftRecursive(g)` 为空时仍执行全部有序替换，导致无左递归的 14 层链式文法被误报产生式超限错误。修复后直接短路返回原文法并记录 `"文法不存在左递归，无需变换"`，且对含左递归的文法仅在左递归相关非终结符子图内展开。
+- **B2-DEF-02（纯左递归文法 LL(1) 错误提示失准）**：对 `S -> S a`（预测分析表无单元格冲突，仅因左递归非 LL(1)），`ParseLL1` 此前硬编码报错 `"预测分析表存在冲突"`。修复后按实际原因区分提示，准确指出 `"文法存在左递归（S），无法进行确定性 LL(1) 分析"`。
+- **B2-DEF-03（分析轨迹缺失三态区分）**：此前输入串非法拒绝与文法冲突/资源超限均仅表现为 `accepted: false`。修复后新增 `trace.status`（`accepted` / `rejected` / `inconclusive`）并保留 `accepted` 向后兼容。
+- **B2-DEF-04（资源保护维度不完整）**：补充了文法单条右部长度（64）、总符号数（2000）、展开总符号数（20000）与展开右部长度（256），以及分析栈深度（2000）与累计轨迹规模（200000）保护。
+
+### 5.2 B1 既有测试调整说明（保留原始证据）
+
+- `TestAuditLeftRecursionExpansionExplosion`：B1 原始失败证据（无左递归 14 层链式展开至 16383 条产生式）完整保留于 `private/evidence/audit_before_fix.log`。因 B2-1 完善需求要求无左递归文法直接短路返回，原用例在 B2 拆分为两部分：`TestB2AuditNoLeftRecursionShortCircuit` 验证无左递归短路，`TestAuditLeftRecursionExpansionExplosion` 在链尾增加 `A13 -> A0 z | w` 形成真实间接左递归回路以验证展开上限保护。
+- `TestAuditLR0CyclicUnitReductionConflict`：B1 中该测试曾尝试触发 LR(0) 步数上限并预期 `SKIP`。B2-4 确认该文法在构表阶段必然产生归约/归约冲突，因此将其改为直接断言冲突拒绝与 `inconclusive` 状态；步数、栈深度与轨迹规模上限另由 `TestB2TraceResourceLimits` 使用可控限制精确验证。
+
+### 5.3 独立正确性验证与有界语言枚举
+
+新增 `backend/internal/analysis/b2_audit_test.go` 覆盖：
+
+- 经典表达式文法完整的 `FIRST`、`FOLLOW`、`SELECT` 精确集合断言（逐非终结符、逐产生式全集比对）。
+- 算符优先完整的 `FIRSTVT`、`LASTVT` 精确集合与句柄归约候选序列断言。
+- LR(0) 经典文法 `S -> C C; C -> c C | d` 全部 7 个状态的项目集内容签名与全部 10 条转移边精确校验。
+- 有界语言枚举验证（`TestB2BoundedLanguagePreservation`）：通过最左推导有界 BFS 枚举直接左递归消除、间接左递归消除、多级左公因子提取（含空后缀）前后的短终结符串集合并确认完全一致。注：有界枚举属于强有力补充证据，不等同于对无限语言等价性的形式化证明。
+
+### 5.4 B2 最终实测结果（日志：`private/evidence/final_verification_b2.log`）
+
+- `gofmt -l backend/`：通过
+- `go build ./...`：通过（exit 0）
+- `go test -v -count=1 ./...`：全部通过（0 failures，0 skips）
+- `go vet ./...`：通过（exit 0）
+- `go test -race ./...`：通过（0 races）
+- `go test -cover ./...`：`internal/analysis`: 91.3%，`internal/api`: 95.8%，`internal/grammar`: 61.3%，`cmd/server`: 0.0%
+- HTTP API 冒烟测试：验证 `status` 三态响应（`accepted` / `rejected` / `inconclusive`）、左递归无递归短路、非法文法/超限请求 `400` 与优雅退出。
+
+## 6. 已知局限与后续规划
+
+- 标准有序左递归消除仍不支持需要消空预处理才能暴露的可空前缀左递归（如 `S -> A S a | b; A -> ε`），当前已明确检测并报错提示手工改写。
+- 左公因子提取仅针对同一非终结符的直接公共前缀，不自动展开间接左公因子。
+- 有界语言枚举仅验证有限长度短串集合等价，非形式化证明。
+- `cmd/server` 进程启动装配尚未编写独立单测（已通过实时进程 HTTP 冒烟测试验证）。
+- 下一阶段将实现 Vue 3 + TypeScript 前端界面，并开展前后端联调验收。
