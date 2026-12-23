@@ -1,0 +1,408 @@
+openapi: 3.0.3
+info:
+  title: Compiler Analysis Tool API
+  version: 0.3.0
+  description: |
+    面向编译原理教学与实验的语法分析组合工具后端 HTTP API（纯 Go 标准库实现）。
+
+    ### 核心数据约定
+    - **产生式编号**：从 `0` 开始；在 LR(0) 结果中，`productions[0]` 固定为增广产生式（如 `S' -> S`）。
+    - **集合表示**：`FIRST`、`FOLLOW`、`SELECT`、`FIRSTVT`、`LASTVT` 均以 JSON 对象表示（符号为键、`true` 为值）。
+    - **冲突保留**：预测分析表（LL(1)）、算符优先表（Operator）、LR(0) `ACTION` 表的单元格均为数组，完整保留所有冲突候选。
+    - **栈与输入方向**：`trace.steps[].stack` 从左到右表示栈底到栈顶；`trace.steps[].input` 左端为当前待读入终结符，末尾为结束标记 `#`。
+    - **三态分析结论**：
+      - `accepted`：分析成功并接受输入串（`accepted: true`）。
+      - `rejected`：分析正常完成，输入串存在语法错误而被拒绝（`accepted: false`）。
+      - `inconclusive`：文法存在冲突、不满足前置条件或触发步数/栈深度/轨迹规模上限（`accepted: false`）。
+    - **错误区分**：
+      - HTTP `400`：JSON 格式错误、未知字段、非法 `method`、非法文法或文法规模超限（200 产生式 / 100 非终结符 / 150 终结符 / 单条右部 64 符号 / 总符号 2000）。
+      - HTTP `200` + `inputError`（无 `trace`）：文法合法，但待分析符号串存在未知终结符或超过 1000 token 上限；静态分析结果 `result` 仍正常返回。
+      - HTTP `200` + `trace.status = "inconclusive"`：文法冲突（如 LL(1)/算符优先/LR(0) 冲突）、左递归或执行资源超限（10000 步 / 2000 栈深度 / 200000 轨迹符号；触发栈或轨迹上限时，终止快照按剩余预算截断并附带 `"..."` 标记）。
+
+servers:
+  - url: http://127.0.0.1:8081
+    description: 默认本地后端服务地址（可通过 COMPILER_ADDR 覆盖）
+
+paths:
+  /api/health:
+    get:
+      summary: 健康检查
+      operationId: getHealth
+      responses:
+        '200':
+          description: 服务正常
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+              example:
+                status: ok
+        '405':
+          description: 方法不允许（仅支持 GET）
+          headers:
+            Allow:
+              schema:
+                type: string
+                example: GET
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/analyze:
+    post:
+      summary: 执行语法分析或文法变换
+      operationId: analyzeGrammar
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnalyzeRequest'
+            examples:
+              ll1:
+                summary: LL(1) 预测分析
+                value:
+                  grammar: "E -> T E'\nE' -> + T E' | ε\nT -> F T'\nT' -> * F T' | ε\nF -> ( E ) | id"
+                  input: "id + id * id"
+                  method: "ll1"
+              operator:
+                summary: 算符优先分析
+                value:
+                  grammar: "E -> E + T | T\nT -> T * F | F\nF -> ( E ) | id"
+                  input: "id + id * id"
+                  method: "operator"
+              lr0:
+                summary: LR(0) 分析
+                value:
+                  grammar: "S -> C C\nC -> c C | d"
+                  input: "c d d"
+                  method: "lr0"
+              leftRecursion:
+                summary: 左递归消除
+                value:
+                  grammar: "E -> E + T | T\nT -> id"
+                  input: ""
+                  method: "left-recursion"
+              factor:
+                summary: 左公因子提取
+                value:
+                  grammar: "S -> a b c | a b d | a e"
+                  input: ""
+                  method: "factor"
+      responses:
+        '200':
+          description: 文法解析成功并返回对应分析或变换结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalyzeResponse'
+        '400':
+          description: 请求体非法、未知字段、method 非法、文法语法错误或文法超出规模限制
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: "第 1 行：空产生式请写 ε"
+        '405':
+          description: 方法不允许（仅支持 POST）
+          headers:
+            Allow:
+              schema:
+                type: string
+                example: POST
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          example: ok
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+    AnalysisMethod:
+      type: string
+      enum:
+        - ll1
+        - operator
+        - lr0
+        - left-recursion
+        - factor
+
+    AnalyzeRequest:
+      type: object
+      additionalProperties: false
+      required: [grammar, method]
+      properties:
+        grammar:
+          type: string
+          description: 上下文无关文法文本，使用 -> 或 → 分隔左右部，| 分隔候选，ε 表示空串
+        input:
+          type: string
+          default: ""
+          description: 待分析符号串（method 为 left-recursion 或 factor 时忽略）
+        method:
+          $ref: '#/components/schemas/AnalysisMethod'
+
+    Production:
+      type: object
+      required: [left, right]
+      properties:
+        left:
+          type: string
+        right:
+          type: array
+          items:
+            type: string
+          description: 空数组表示空产生式 ε
+
+    Grammar:
+      type: object
+      required: [start, nonterminals, terminals, productions]
+      properties:
+        start:
+          type: string
+        nonterminals:
+          type: array
+          items:
+            type: string
+        terminals:
+          type: array
+          items:
+            type: string
+        productions:
+          type: array
+          items:
+            $ref: '#/components/schemas/Production'
+
+    SymbolSet:
+      type: object
+      additionalProperties:
+        type: boolean
+      description: 符号集合（键为符号名称，值为 true）
+
+    LL1Result:
+      type: object
+      required: [first, follow, select, table, conflicts, isLL1]
+      properties:
+        first:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/SymbolSet'
+        follow:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/SymbolSet'
+        select:
+          type: array
+          items:
+            $ref: '#/components/schemas/SymbolSet'
+          description: 与 grammar.productions 按索引一一对应
+        table:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type: array
+              items:
+                type: integer
+          description: table[nonterminal][terminalOrEnd] -> 产生式索引数组
+        conflicts:
+          type: array
+          items:
+            type: string
+        isLL1:
+          type: boolean
+
+    OperatorResult:
+      type: object
+      required: [firstVT, lastVT, table, conflicts, errors, valid]
+      properties:
+        firstVT:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/SymbolSet'
+        lastVT:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/SymbolSet'
+        table:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type: array
+              items:
+                type: string
+                enum: ["<", "=", ">"]
+        conflicts:
+          type: array
+          items:
+            type: string
+        errors:
+          type: array
+          items:
+            type: string
+          description: 非算符文法结构错误（空产生式、相邻非终结符）
+        valid:
+          type: boolean
+
+    LR0Item:
+      type: object
+      required: [production, dot]
+      properties:
+        production:
+          type: integer
+          description: 增广产生式索引（0 为增广开始产生式）
+        dot:
+          type: integer
+          description: 圆点位置（0..len(right)）
+
+    LR0Transition:
+      type: object
+      required: [from, symbol, to]
+      properties:
+        from:
+          type: integer
+        symbol:
+          type: string
+        to:
+          type: integer
+
+    LR0Result:
+      type: object
+      required: [productions, states, transitions, action, goto, conflicts, valid]
+      properties:
+        productions:
+          type: array
+          items:
+            $ref: '#/components/schemas/Production'
+          description: 增广产生式列表（索引 0 为增广产生式）
+        states:
+          type: array
+          items:
+            type: array
+            items:
+              $ref: '#/components/schemas/LR0Item'
+        transitions:
+          type: array
+          items:
+            $ref: '#/components/schemas/LR0Transition'
+        action:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type: array
+              items:
+                type: string
+          description: action[stateId][terminalOrEnd] -> 动作数组（sN / rN / acc）
+        goto:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type: integer
+          description: goto[stateId][nonterminal] -> 目标状态编号
+        conflicts:
+          type: array
+          items:
+            type: string
+        valid:
+          type: boolean
+        error:
+          type: string
+          description: 状态数超过 1000 上限时的构建错误信息
+
+    TransformResult:
+      type: object
+      required: [grammar, steps, leftRecursive, leftFactored]
+      properties:
+        grammar:
+          $ref: '#/components/schemas/Grammar'
+        steps:
+          type: array
+          items:
+            type: string
+        error:
+          type: string
+        leftRecursive:
+          type: array
+          items:
+            type: string
+        leftFactored:
+          type: boolean
+
+    TraceStatus:
+      type: string
+      enum:
+        - accepted
+        - rejected
+        - inconclusive
+
+    TraceStep:
+      type: object
+      required: [number, stack, input, action]
+      properties:
+        number:
+          type: integer
+        stack:
+          type: array
+          items:
+            type: string
+        input:
+          type: array
+          items:
+            type: string
+        action:
+          type: string
+
+    Trace:
+      type: object
+      required: [status, accepted, steps]
+      properties:
+        status:
+          $ref: '#/components/schemas/TraceStatus'
+        accepted:
+          type: boolean
+          description: 向后兼容字段，仅在 status 为 accepted 时为 true
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/TraceStep'
+        error:
+          type: string
+
+    AnalyzeResponse:
+      type: object
+      properties:
+        grammar:
+          $ref: '#/components/schemas/Grammar'
+        result:
+          oneOf:
+            - $ref: '#/components/schemas/LL1Result'
+            - $ref: '#/components/schemas/OperatorResult'
+            - $ref: '#/components/schemas/LR0Result'
+            - $ref: '#/components/schemas/TransformResult'
+        trace:
+          $ref: '#/components/schemas/Trace'
+          description: 仅在 ll1 / operator / lr0 且无 inputError 时返回
+        inputError:
+          type: string
+          description: 输入符号串词法错误或超长诊断
+        error:
+          type: string

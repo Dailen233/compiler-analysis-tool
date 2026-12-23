@@ -95,7 +95,8 @@ backend/
 - 预测分析表、算符优先表、LR(0) ACTION 表的单元格均为数组，用于完整保留所有冲突候选。
 - 产生式编号从 `0` 开始；LR(0) 结果中的 `productions[0]` 为增广产生式。
 - `trace.steps[].stack` 从左到右表示栈底到栈顶；`input` 最左端为当前待读入符号。
-- **B2 API 向后兼容增量变更**：
-  - `trace` 新增 `status` 字段，取值为 `"accepted"` | `"rejected"` | `"inconclusive"`，用于明确区分“输入串接受”、“输入串非法拒绝”与“文法冲突/资源超限无法确定性分析”。
-  - 保留原有 `trace.accepted` 布尔字段（仅当 `status == "accepted"` 时为 `true`），完全兼容 B1 客户端。
-  - `ValidateLimits` 新增单条产生式右部长度（64）与文法总符号数（2000）校验，超限时 `/api/analyze` 返回 `400` 与具体超限项说明。
+- **B2/B3 API 变更说明**：
+  - 响应结构保持向后兼容：`trace` 新增 `status` 字段（`"accepted"` | `"rejected"` | `"inconclusive"`），同时保留原有 `trace.accepted` 布尔字段（仅当 `status == "accepted"` 时为 `true`）。
+  - 输入规模约束较 B1 有所收紧：`ValidateLimits` 新增单条产生式右部长度（64）与文法总符号数（2000）限制，超限时 `/api/analyze` 返回 `400` 与具体超限项说明。
+  - 终止快照截断契约：当分析过程触发栈深度（2000）或累计轨迹符号规模（200000）上限时，最终 `inconclusive` 终止步骤的 `stack`/`input` 快照按剩余预算截断（以 `"..."` 标记），严格保证累计轨迹规模与栈深度不越界。
+  - 完整 OpenAPI 契约见 `docs/api/openapi.yaml`。
