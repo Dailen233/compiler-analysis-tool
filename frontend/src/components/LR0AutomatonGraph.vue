@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
-import { AlertTriangle, Maximize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-vue-next'
+import { AlertTriangle, Maximize2, RotateCcw, ZoomIn, ZoomOut } from '@lucide/vue'
 import type { LR0Result, StepMeta } from '../types/api'
 import {
   AUTOMATON_HARD_LIMIT,

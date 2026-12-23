@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { AlertTriangle, ArrowRight, CheckCircle2 } from 'lucide-vue-next'
+import { AlertTriangle, ArrowRight, CheckCircle2 } from '@lucide/vue'
 import { formatGrammarText, type Grammar, type TransformResult } from '../types/api'
 
 const props = defineProps<{

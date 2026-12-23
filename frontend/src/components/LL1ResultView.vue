@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
-import { AlertTriangle, CheckCircle2 } from 'lucide-vue-next'
+import { AlertTriangle, CheckCircle2 } from '@lucide/vue'
 import {
   formatProduction,
   sortedSetKeys,

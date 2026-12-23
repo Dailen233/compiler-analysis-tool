@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
-import { AlertTriangle, CheckCircle2, XCircle } from 'lucide-vue-next'
+import { AlertTriangle, CheckCircle2, XCircle } from '@lucide/vue'
 import { sortedSetKeys, type Grammar, type OperatorResult, type StepMeta } from '../types/api'
 
 const props = defineProps<{

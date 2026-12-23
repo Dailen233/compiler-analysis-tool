@@ -18,7 +18,7 @@ import {
   Trash2,
   Wifi,
   WifiOff,
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import GrammarEditor from '../components/GrammarEditor.vue'
 import HelpModal from '../components/HelpModal.vue'
 import LL1ResultView from '../components/LL1ResultView.vue'

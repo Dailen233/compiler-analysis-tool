@@ -12,7 +12,7 @@ import {
   Pause,
   Play,
   XCircle,
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import { PLAYBACK_SPEED_OPTIONS, type PlaybackSpeed } from '../composables/usePlayback'
 import type { Trace, TraceStep } from '../types/api'
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
-import { AlertTriangle, CheckCircle2 } from 'lucide-vue-next'
+import { AlertTriangle, CheckCircle2 } from '@lucide/vue'
 import LR0AutomatonGraph from './LR0AutomatonGraph.vue'
 import {
   formatProduction,

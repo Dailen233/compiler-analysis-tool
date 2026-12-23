@@ -14,16 +14,16 @@
     "@codemirror/commands": "^6.8.0",
     "@codemirror/state": "^6.5.2",
     "@codemirror/view": "^6.36.5",
-    "lucide-vue-next": "^0.487.0",
+    "@lucide/vue": "^1.96.0",
     "vue": "^3.5.13"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.2.3",
-    "@vue/test-utils": "^2.4.6",
-    "jsdom": "^26.0.0",
+    "@vue/test-utils": "^2.6.0",
+    "jsdom": "^31.3.0",
     "typescript": "^5.8.2",
-    "vite": "^6.2.3",
-    "vitest": "^3.0.9",
-    "vue-tsc": "^2.2.8"
+    "vite": "^6.4.6",
+    "vitest": "^5.1.2",
+    "vue-tsc": "^3.4.4"
   }
 }
