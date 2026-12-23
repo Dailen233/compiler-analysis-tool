@@ -3,7 +3,16 @@ import { mount } from '@vue/test-utils'
 import { useAnalyzer } from '../composables/useAnalyzer'
 import TracePanel from '../components/TracePanel.vue'
 import LL1ResultView from '../components/LL1ResultView.vue'
-import { formatGrammarText, type Grammar, type LL1Result } from '../types/api'
+import { formatGrammarText, type Grammar, type LL1Result, type TraceStep } from '../types/api'
+
+const defaultTraceProps = {
+  currentIndex: 0,
+  currentStep: null as TraceStep | null,
+  isPlaying: false,
+  speedMs: 700 as const,
+  canStepPrev: false,
+  canStepNext: false,
+}
 
 describe('useAnalyzer race condition & file import', () => {
   beforeEach(() => {
@@ -43,7 +52,6 @@ describe('useAnalyzer race condition & file import', () => {
     analyzer.inputText.value = 'b'
     const p2 = analyzer.runAnalysis()
 
-    // 第二个请求先返回
     resolveSecond(
       new Response(
         JSON.stringify({
@@ -56,7 +64,6 @@ describe('useAnalyzer race condition & file import', () => {
     )
     await p2
 
-    // 第一个旧请求后返回，不应覆盖新结果
     resolveFirst(
       new Response(
         JSON.stringify({
@@ -87,6 +94,7 @@ describe('useAnalyzer race condition & file import', () => {
     const okFile = new File(['S -> a b\r\n'], 'sample.cfg', { type: 'text/plain' })
     expect(await analyzer.importGrammarFile(okFile)).toBe(true)
     expect(analyzer.grammarText.value).toBe('S -> a b')
+    expect(analyzer.importedFileName.value).toBe('sample.cfg')
     expect(analyzer.fileError.value).toBe('')
   })
 
@@ -97,26 +105,37 @@ describe('useAnalyzer race condition & file import', () => {
     expect(analyzer.backendStatus.value).toBe('offline')
 
     await analyzer.runAnalysis()
-    expect(analyzer.isNetworkError.value).toBe(true)
-    expect(analyzer.requestError.value).toContain('无法连接后端服务')
+    expect(analyzer.errorState.value?.category).toBe('backend_offline')
+    expect(analyzer.errorState.value?.title).toBe('后端服务不可用')
   })
 })
 
 describe('UI components', () => {
   it('renders accepted, rejected, and inconclusive badges distinctly in TracePanel', () => {
+    const step1: TraceStep = { number: 1, stack: ['#'], input: ['#'], action: '接受', meta: { kind: 'accept' } }
     const wAcc = mount(TracePanel, {
-      props: { trace: { status: 'accepted', accepted: true, steps: [{ number: 1, stack: ['#'], input: ['#'], action: '接受' }] } },
+      props: {
+        ...defaultTraceProps,
+        currentStep: step1,
+        trace: { status: 'accepted', accepted: true, steps: [step1] },
+      },
     })
     expect(wAcc.get('[data-testid="trace-status-badge"]').text()).toContain('accepted')
 
     const wRej = mount(TracePanel, {
-      props: { trace: { status: 'rejected', accepted: false, error: '期望 id，实际 +', steps: [] } },
+      props: {
+        ...defaultTraceProps,
+        trace: { status: 'rejected', accepted: false, error: '期望 id，实际 +', steps: [] },
+      },
     })
     expect(wRej.get('[data-testid="trace-status-badge"]').text()).toContain('rejected')
     expect(wRej.get('[data-testid="trace-error-message"]').text()).toContain('期望 id，实际 +')
 
     const wInc = mount(TracePanel, {
-      props: { trace: { status: 'inconclusive', accepted: false, error: '文法存在左递归', steps: [] } },
+      props: {
+        ...defaultTraceProps,
+        trace: { status: 'inconclusive', accepted: false, error: '文法存在左递归', steps: [] },
+      },
     })
     expect(wInc.get('[data-testid="trace-status-badge"]').text()).toContain('inconclusive')
   })

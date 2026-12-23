@@ -1,11 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, shallowRef, useTemplateRef, watch } from 'vue'
 import {
   AlertCircle,
+  AlertTriangle,
   BookOpen,
+  Check,
   Code2,
+  Copy,
+  Download,
   FolderOpen,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Play,
   RefreshCw,
   Sun,
@@ -21,6 +27,7 @@ import OperatorResultView from '../components/OperatorResultView.vue'
 import TracePanel from '../components/TracePanel.vue'
 import TransformResultView from '../components/TransformResultView.vue'
 import { useAnalyzer } from '../composables/useAnalyzer'
+import { usePlayback } from '../composables/usePlayback'
 import { useTheme } from '../composables/useTheme'
 import { GRAMMAR_EXAMPLES } from '../examples/grammars'
 import type {
@@ -30,50 +37,98 @@ import type {
   OperatorResult,
   TransformResult,
 } from '../types/api'
+import { buildJsonExport, buildMarkdownReport } from '../utils/exportResult'
 
-const METHODS: Array<{ id: AnalysisMethod; label: string }> = [
-  { id: 'll1', label: 'LL(1) 预测分析' },
-  { id: 'operator', label: '算符优先分析' },
-  { id: 'lr0', label: 'LR(0) 分析' },
+const METHODS: ReadonlyArray<{ id: AnalysisMethod; label: string }> = [
+  { id: 'll1', label: 'LL(1)' },
+  { id: 'operator', label: '算符优先' },
+  { id: 'lr0', label: 'LR(0)' },
   { id: 'left-recursion', label: '左递归消除' },
   { id: 'factor', label: '左公因子提取' },
 ]
 
+const LEFT_WIDTH_MIN = 290
+const LEFT_WIDTH_MAX = 560
+const TRACE_HEIGHT_MIN = 160
+const TRACE_HEIGHT_MAX = 460
+
 const { theme, toggleTheme } = useTheme()
 const analyzer = useAnalyzer()
 
-const editorRef = ref<InstanceType<typeof GrammarEditor> | null>(null)
-const fileInputRef = ref<HTMLInputElement | null>(null)
-const helpOpen = ref(false)
+const editorRef = useTemplateRef<InstanceType<typeof GrammarEditor>>('editor')
+const fileInputRef = useTemplateRef<HTMLInputElement>('fileInput')
+const helpOpen = shallowRef(false)
+const copiedMark = shallowRef(false)
+const locatedNonterminal = shallowRef<string>('')
+
+// 可调整、可折叠面板布局状态
+const leftWidth = shallowRef(380)
+const leftCollapsed = shallowRef(false)
+const traceHeight = shallowRef(260)
+const traceCollapsed = shallowRef(false)
+const resizingAxis = shallowRef<'left' | 'trace' | null>(null)
+
+let dragStartPos = 0
+let dragStartSize = 0
+
+// 统一基于不可变且算法匹配的快照派生所有结果视图与回放状态
+const activeTrace = computed(() => analyzer.matchedSnapshot.value?.response.trace)
+const playbackDisabled = computed(() => !analyzer.canInteractWithSnapshot.value)
+
+const playback = usePlayback({
+  trace: activeTrace,
+  disabled: playbackDisabled,
+})
+
+const currentActiveMeta = computed(() => {
+  if (!analyzer.canInteractWithSnapshot.value) return null
+  return playback.currentStep.value?.meta ?? null
+})
+
+const highlightEditorNT = computed(() => {
+  if (locatedNonterminal.value) return locatedNonterminal.value
+  const meta = currentActiveMeta.value
+  if (meta?.nonterminal) return meta.nonterminal
+  return undefined
+})
 
 const ll1Result = computed(() =>
-  analyzer.responseMethod.value === 'll1'
-    ? (analyzer.response.value?.result as LL1Result | undefined)
+  analyzer.matchedSnapshot.value?.method === 'll1'
+    ? (analyzer.matchedSnapshot.value.response.result as LL1Result | undefined)
     : undefined,
 )
 
 const operatorResult = computed(() =>
-  analyzer.responseMethod.value === 'operator'
-    ? (analyzer.response.value?.result as OperatorResult | undefined)
+  analyzer.matchedSnapshot.value?.method === 'operator'
+    ? (analyzer.matchedSnapshot.value.response.result as OperatorResult | undefined)
     : undefined,
 )
 
 const lr0Result = computed(() =>
-  analyzer.responseMethod.value === 'lr0'
-    ? (analyzer.response.value?.result as LR0Result | undefined)
+  analyzer.matchedSnapshot.value?.method === 'lr0'
+    ? (analyzer.matchedSnapshot.value.response.result as LR0Result | undefined)
     : undefined,
 )
 
-const transformResult = computed(() =>
-  analyzer.responseMethod.value === 'left-recursion' || analyzer.responseMethod.value === 'factor'
-    ? (analyzer.response.value?.result as TransformResult | undefined)
-    : undefined,
-)
+const transformResult = computed(() => {
+  const m = analyzer.matchedSnapshot.value?.method
+  if (m === 'left-recursion' || m === 'factor') {
+    return analyzer.matchedSnapshot.value?.response.result as TransformResult | undefined
+  }
+  return undefined
+})
+
+const showTracePane = computed(() => !analyzer.isTransformMethod.value)
+
+const validExamples = GRAMMAR_EXAMPLES.filter((x) => x.category === '合法示例')
+const conflictExamples = GRAMMAR_EXAMPLES.filter((x) => x.category === '冲突与非法')
+const transformExamples = GRAMMAR_EXAMPLES.filter((x) => x.category === '文法变换')
 
 function onExampleChange(event: Event) {
   const target = event.target as HTMLSelectElement
   const found = GRAMMAR_EXAMPLES.find((e) => e.id === target.value)
   if (found) {
+    locatedNonterminal.value = ''
     analyzer.applyExample(found, true)
   }
 }
@@ -89,6 +144,7 @@ async function onFileSelected(event: Event) {
   const ok = await analyzer.importGrammarFile(file)
   input.value = ''
   if (ok) {
+    locatedNonterminal.value = ''
     await analyzer.runAnalysis()
   }
 }
@@ -97,22 +153,132 @@ function insertEpsilon() {
   editorRef.value?.insertText('ε')
 }
 
+function handleLocateNonterminal(nt: string) {
+  locatedNonterminal.value = nt
+  if (leftCollapsed.value) {
+    leftCollapsed.value = false
+  }
+}
+
+async function copyMarkdownResult() {
+  const snap = analyzer.matchedSnapshot.value
+  if (!snap || analyzer.isResultStale.value) return
+  try {
+    await navigator.clipboard.writeText(buildMarkdownReport(snap))
+    copiedMark.value = true
+    setTimeout(() => {
+      copiedMark.value = false
+    }, 1800)
+  } catch {
+    // fallback ignored in restricted clipboard environments
+  }
+}
+
+function downloadJsonResult() {
+  const snap = analyzer.matchedSnapshot.value
+  if (!snap || analyzer.isResultStale.value) return
+  const blob = new Blob([buildJsonExport(snap)], { type: 'application/json;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `compiler-analysis-${snap.method}.json`
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  URL.revokeObjectURL(url)
+}
+
+// 面板拖动调整大小
+function startResizeLeft(event: PointerEvent) {
+  resizingAxis.value = 'left'
+  dragStartPos = event.clientX
+  dragStartSize = leftWidth.value
+  window.addEventListener('pointermove', onResizeMove)
+  window.addEventListener('pointerup', stopResize)
+}
+
+function startResizeTrace(event: PointerEvent) {
+  resizingAxis.value = 'trace'
+  dragStartPos = event.clientY
+  dragStartSize = traceHeight.value
+  window.addEventListener('pointermove', onResizeMove)
+  window.addEventListener('pointerup', stopResize)
+}
+
+function onResizeMove(event: PointerEvent) {
+  if (resizingAxis.value === 'left') {
+    const next = dragStartSize + (event.clientX - dragStartPos)
+    leftWidth.value = Math.min(LEFT_WIDTH_MAX, Math.max(LEFT_WIDTH_MIN, Math.round(next)))
+  } else if (resizingAxis.value === 'trace') {
+    const next = dragStartSize - (event.clientY - dragStartPos)
+    traceHeight.value = Math.min(TRACE_HEIGHT_MAX, Math.max(TRACE_HEIGHT_MIN, Math.round(next)))
+  }
+}
+
+function stopResize() {
+  resizingAxis.value = null
+  window.removeEventListener('pointermove', onResizeMove)
+  window.removeEventListener('pointerup', stopResize)
+}
+
+// 全局回放快捷键（仅在焦点不在编辑器或输入框时响应 ← / → / Space）
+function onGlobalKeydown(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    event.preventDefault()
+    void analyzer.runAnalysis()
+    return
+  }
+  const target = event.target as HTMLElement | null
+  const isEditing =
+    target?.tagName === 'INPUT' ||
+    target?.tagName === 'TEXTAREA' ||
+    target?.tagName === 'SELECT' ||
+    target?.isContentEditable ||
+    Boolean(target?.closest('.cm-editor'))
+
+  if (isEditing || playbackDisabled.value || !playback.hasSteps.value || !showTracePane.value) {
+    return
+  }
+  if (event.key === 'ArrowRight') {
+    event.preventDefault()
+    playback.next()
+  } else if (event.key === 'ArrowLeft') {
+    event.preventDefault()
+    playback.prev()
+  } else if (event.key === ' ') {
+    event.preventDefault()
+    playback.togglePlay()
+  }
+}
+
+watch(
+  () => analyzer.grammarText.value,
+  () => {
+    locatedNonterminal.value = ''
+  },
+)
+
 onMounted(async () => {
+  window.addEventListener('keydown', onGlobalKeydown)
   await analyzer.refreshHealth()
   if (analyzer.backendStatus.value === 'online') {
     await analyzer.runAnalysis()
   }
 })
+
+onUnmounted(() => {
+  stopResize()
+  window.removeEventListener('keydown', onGlobalKeydown)
+})
 </script>
 
 <template>
-  <div class="workbench-shell">
-    <!-- 顶栏 -->
+  <div class="workbench-shell" :class="{ 'is-resizing': resizingAxis !== null }">
+    <!-- 顶栏：极简品牌 + 算法导航 + 导出/状态/主题/帮助 -->
     <header class="topbar">
       <div class="brand">
-        <span class="brand-icon"><Code2 :size="16" /></span>
+        <span class="brand-icon"><Code2 :size="15" /></span>
         <span class="brand-name">Compiler Analysis Tool</span>
-        <span class="brand-sub">语法分析组合工作台</span>
       </div>
 
       <nav class="method-tabs" aria-label="语法分析方法切换">
@@ -131,6 +297,29 @@ onMounted(async () => {
       <div class="topbar-actions">
         <button
           type="button"
+          class="icon-btn"
+          :disabled="!analyzer.canInteractWithSnapshot.value"
+          :title="copiedMark ? '已复制 Markdown 报告' : '复制分析报告 (Markdown)'"
+          data-testid="export-copy-btn"
+          @click="copyMarkdownResult"
+        >
+          <Check v-if="copiedMark" :size="14" />
+          <Copy v-else :size="14" />
+        </button>
+
+        <button
+          type="button"
+          class="icon-btn"
+          :disabled="!analyzer.canInteractWithSnapshot.value"
+          title="导出结构化结果 (JSON)"
+          data-testid="export-json-btn"
+          @click="downloadJsonResult"
+        >
+          <Download :size="14" />
+        </button>
+
+        <button
+          type="button"
           :class="[
             'status-pill',
             analyzer.backendStatus.value === 'online'
@@ -143,16 +332,16 @@ onMounted(async () => {
           data-testid="backend-status"
           @click="analyzer.refreshHealth"
         >
-          <Wifi v-if="analyzer.backendStatus.value === 'online'" :size="13" />
-          <WifiOff v-else-if="analyzer.backendStatus.value === 'offline'" :size="13" />
-          <RefreshCw v-else :size="13" class="spin" />
+          <Wifi v-if="analyzer.backendStatus.value === 'online'" :size="12" />
+          <WifiOff v-else-if="analyzer.backendStatus.value === 'offline'" :size="12" />
+          <RefreshCw v-else :size="12" class="spin" />
           <span>
             {{
               analyzer.backendStatus.value === 'online'
-                ? '后端已连接'
+                ? '后端在线'
                 : analyzer.backendStatus.value === 'offline'
-                  ? '后端未连接'
-                  : '检测中...'
+                  ? '后端离线'
+                  : '检测中'
             }}
           </span>
         </button>
@@ -164,70 +353,76 @@ onMounted(async () => {
           data-testid="theme-toggle"
           @click="toggleTheme"
         >
-          <Moon v-if="theme === 'light'" :size="15" />
-          <Sun v-else :size="15" />
+          <Moon v-if="theme === 'light'" :size="14" />
+          <Sun v-else :size="14" />
         </button>
 
         <button
           type="button"
           class="icon-btn"
-          title="文法规范与使用帮助"
+          title="文法规范与快捷键帮助"
           data-testid="help-button"
           @click="helpOpen = true"
         >
-          <BookOpen :size="15" />
+          <BookOpen :size="14" />
         </button>
       </div>
     </header>
 
-    <!-- 主体双栏工作区 -->
-    <main class="workspace-grid">
-      <!-- 左侧：文法编辑器、示例、文件导入与输入串 -->
-      <aside class="left-pane">
+    <!-- 主工作区：可调宽/折叠左侧栏 + 右侧主结果与轨迹区 -->
+    <main class="workspace-body">
+      <!-- 折叠态极窄竖栏 -->
+      <div v-if="leftCollapsed" class="collapsed-rail" data-testid="left-collapsed-rail">
+        <button
+          type="button"
+          class="icon-btn"
+          title="展开文法编辑区"
+          data-testid="left-expand-btn"
+          @click="leftCollapsed = false"
+        >
+          <PanelLeftOpen :size="15" />
+        </button>
+        <span class="rail-label">文法编辑</span>
+      </div>
+
+      <!-- 展开态左侧编辑区 -->
+      <aside
+        v-else
+        class="left-pane"
+        :style="{ width: leftWidth + 'px' }"
+        data-testid="left-pane"
+      >
         <div class="pane-toolbar">
-          <label class="select-wrap" aria-label="选择内置示例文法">
-            <select
-              id="example-select"
-              name="example"
-              class="example-select"
-              :value="analyzer.selectedExampleId.value"
-              data-testid="example-select"
-              @change="onExampleChange"
-            >
-              <option value="" disabled>选择示例文法...</option>
-              <optgroup label="合法示例">
-                <option
-                  v-for="ex in GRAMMAR_EXAMPLES.filter((x) => x.category === '合法示例')"
-                  :key="ex.id"
-                  :value="ex.id"
-                >
-                  {{ ex.label }}
-                </option>
-              </optgroup>
-              <optgroup label="冲突与非法">
-                <option
-                  v-for="ex in GRAMMAR_EXAMPLES.filter((x) => x.category === '冲突与非法')"
-                  :key="ex.id"
-                  :value="ex.id"
-                >
-                  {{ ex.label }}
-                </option>
-              </optgroup>
-              <optgroup label="文法变换">
-                <option
-                  v-for="ex in GRAMMAR_EXAMPLES.filter((x) => x.category === '文法变换')"
-                  :key="ex.id"
-                  :value="ex.id"
-                >
-                  {{ ex.label }}
-                </option>
-              </optgroup>
-            </select>
-          </label>
+          <select
+            id="example-select"
+            name="example"
+            class="example-select"
+            aria-label="选择内置示例文法"
+            :value="analyzer.selectedExampleId.value"
+            data-testid="example-select"
+            @change="onExampleChange"
+          >
+            <option value="" disabled>选择示例文法...</option>
+            <optgroup label="合法示例">
+              <option v-for="ex in validExamples" :key="ex.id" :value="ex.id">
+                {{ ex.label }}
+              </option>
+            </optgroup>
+            <optgroup label="冲突与非法">
+              <option v-for="ex in conflictExamples" :key="ex.id" :value="ex.id">
+                {{ ex.label }}
+              </option>
+            </optgroup>
+            <optgroup label="文法变换">
+              <option v-for="ex in transformExamples" :key="ex.id" :value="ex.id">
+                {{ ex.label }}
+              </option>
+            </optgroup>
+          </select>
 
           <input
             id="grammar-file-input"
-            ref="fileInputRef"
+            ref="fileInput"
             name="grammarFile"
             type="file"
             accept=".txt,.cfg,.grammar,.bnf,text/plain"
@@ -238,47 +433,69 @@ onMounted(async () => {
           <button
             type="button"
             class="tool-btn"
-            title="从本地导入纯文本 CFG 文法文件"
+            title="导入纯文本 CFG 文件"
             data-testid="import-file-btn"
             @click="triggerFileImport"
           >
-            <FolderOpen :size="14" />
+            <FolderOpen :size="13" />
             <span>导入</span>
           </button>
 
           <button
             type="button"
-            class="tool-btn"
-            title="清空编辑器与分析结果"
+            class="tool-btn icon-only"
+            title="清空工作区"
             data-testid="clear-btn"
             @click="analyzer.clearWorkspace"
           >
-            <Trash2 :size="14" />
+            <Trash2 :size="13" />
+          </button>
+
+          <button
+            type="button"
+            class="tool-btn icon-only"
+            title="折叠左侧面板"
+            data-testid="left-collapse-btn"
+            @click="leftCollapsed = true"
+          >
+            <PanelLeftClose :size="13" />
           </button>
         </div>
 
         <div class="editor-section">
           <div class="editor-header">
-            <span class="field-label">上下文无关文法 (CFG)</span>
+            <div class="editor-title-group">
+              <span class="field-label">文法产生式</span>
+              <span v-if="analyzer.importedFileName.value" class="file-chip mono" data-testid="imported-filename">
+                {{ analyzer.importedFileName.value }}
+              </span>
+            </div>
             <div class="editor-mini-actions">
-              <span class="meta-text">{{ analyzer.grammarLineCount.value }} 行</span>
-              <button
-                type="button"
-                class="mini-btn mono"
-                title="在光标处插入空串符号 ε"
-                @click="insertEpsilon"
-              >
-                插入 ε
+              <span class="meta-text tabular">{{ analyzer.grammarLineCount.value }} 行</span>
+              <button type="button" class="mini-btn mono" title="在光标处插入 ε" @click="insertEpsilon">
+                + ε
               </button>
             </div>
           </div>
 
           <div class="editor-wrap">
             <GrammarEditor
-              ref="editorRef"
+              ref="editor"
               v-model="analyzer.grammarText.value"
+              :error-line="analyzer.activeErrorLine.value"
+              :highlight-nonterminal="highlightEditorNT"
               @run="analyzer.runAnalysis"
             />
+          </div>
+
+          <!-- 文法行级诊断提示条 -->
+          <div
+            v-if="analyzer.activeErrorLine.value"
+            class="line-diag-bar"
+            data-testid="editor-line-diagnostic"
+          >
+            <AlertCircle :size="13" />
+            <span>第 {{ analyzer.activeErrorLine.value }} 行：{{ analyzer.activeErrorLineMessage.value }}</span>
           </div>
 
           <div v-if="analyzer.fileError.value" class="diagnostic-box is-error" data-testid="file-error">
@@ -290,7 +507,7 @@ onMounted(async () => {
           <div class="editor-header">
             <label for="token-input" class="field-label">待分析符号串</label>
             <span class="meta-text">
-              {{ analyzer.isTransformMethod.value ? '文法变换模式下忽略输入串' : '多字符终结符用空格分隔' }}
+              {{ analyzer.isTransformMethod.value ? '变换模式忽略输入' : '多字符终结符以空格分隔' }}
             </span>
           </div>
           <input
@@ -299,7 +516,7 @@ onMounted(async () => {
             type="text"
             class="token-input mono"
             :disabled="analyzer.isTransformMethod.value"
-            :placeholder="analyzer.isTransformMethod.value ? '当前为文法变换模式' : '例如：id + id * id（留空表示空串）'"
+            :placeholder="analyzer.isTransformMethod.value ? '文法变换模式无需待分析串' : '例如：id + id * id（留空为空串）'"
             data-testid="token-input"
             @keydown.enter="analyzer.runAnalysis"
           />
@@ -313,105 +530,209 @@ onMounted(async () => {
               @click="analyzer.runAnalysis"
             >
               <RefreshCw v-if="analyzer.loading.value" :size="14" class="spin" />
-              <Play v-else :size="14" />
+              <Play v-else :size="13" />
               <span>
                 {{
                   analyzer.loading.value
-                    ? '计算中...'
+                    ? '正在分析...'
                     : analyzer.isTransformMethod.value
                       ? '执行文法变换'
                       : '运行语法分析'
                 }}
               </span>
             </button>
-
-            <span v-if="analyzer.durationMs.value !== null" class="latency-pill mono">
-              {{ analyzer.durationMs.value }} ms
-            </span>
           </div>
         </div>
       </aside>
 
-      <!-- 右侧：上半区静态分析结果 + 下半区分析轨迹与诊断 -->
-      <div class="right-pane">
-        <section class="analysis-pane" aria-label="静态分析结果">
-          <div class="pane-head">
-            <span class="pane-title">
-              {{ METHODS.find((m) => m.id === analyzer.method.value)?.label }}结果
-            </span>
-            <span v-if="analyzer.response.value?.grammar" class="meta-text mono">
-              开始符号: {{ analyzer.response.value.grammar.start }} ·
-              {{ analyzer.response.value.grammar.nonterminals.length }} 非终结符 ·
-              {{ analyzer.response.value.grammar.terminals.length }} 终结符
-            </span>
-          </div>
+      <!-- 水平拖动分隔条 -->
+      <div
+        v-if="!leftCollapsed"
+        class="resize-handle-v"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖动调整左侧面板宽度"
+        data-testid="resize-left-handle"
+        @pointerdown="startResizeLeft"
+      />
 
+      <!-- 右侧主工作区 -->
+      <div class="right-pane">
+        <!-- 一致性/过期提示横条（B5-1 核心护栏） -->
+        <div
+          v-if="analyzer.isResultStale.value && !analyzer.loading.value"
+          class="stale-banner"
+          data-testid="stale-banner"
+        >
+          <div class="stale-left">
+            <AlertTriangle :size="14" />
+            <span>{{ analyzer.staleReason.value }}</span>
+          </div>
+          <button type="button" class="stale-action" data-testid="stale-rerun-btn" @click="analyzer.runAnalysis">
+            立即重新分析
+          </button>
+        </div>
+
+        <!-- 上半区：分析结果主区（独立滚动，通过子 Tab 快速切换核心表/自动机/集合） -->
+        <section class="analysis-pane" :class="{ 'is-stale-surface': analyzer.isResultStale.value && analyzer.matchedSnapshot.value }" aria-label="核心分析结果">
           <div class="analysis-body">
-            <!-- 请求或文法错误 -->
-            <div v-if="analyzer.requestError.value" class="diagnostic-box is-error" data-testid="request-error">
+            <!-- 结构化错误诊断卡片（精准区分后端不可用、网络失败、内部错误、非法文法） -->
+            <div
+              v-if="analyzer.errorState.value"
+              class="diagnostic-box is-error error-card"
+              :data-error-category="analyzer.errorState.value.category"
+              data-testid="request-error"
+            >
               <div class="err-head">
                 <AlertCircle :size="16" />
-                <strong>{{ analyzer.isNetworkError.value ? '后端连接失败' : '文法或请求错误' }}</strong>
+                <strong>{{ analyzer.errorState.value.title }}</strong>
+                <span v-if="analyzer.errorState.value.status > 0" class="err-code mono">
+                  HTTP {{ analyzer.errorState.value.status }}
+                </span>
               </div>
-              <p class="err-msg">{{ analyzer.requestError.value }}</p>
-              <button
-                v-if="analyzer.isNetworkError.value"
-                type="button"
-                class="retry-btn"
-                @click="analyzer.runAnalysis"
-              >
-                重新连接并分析
-              </button>
+              <p class="err-msg">{{ analyzer.errorState.value.message }}</p>
+              <p class="err-hint">{{ analyzer.errorState.value.recoveryHint }}</p>
+              <div class="err-actions">
+                <button
+                  v-if="
+                    analyzer.errorState.value.category === 'backend_offline' ||
+                    analyzer.errorState.value.category === 'network_error' ||
+                    analyzer.errorState.value.category === 'server_error'
+                  "
+                  type="button"
+                  class="retry-btn"
+                  data-testid="retry-btn"
+                  @click="analyzer.runAnalysis"
+                >
+                  重新连接并分析
+                </button>
+                <button
+                  v-if="analyzer.errorState.value.category === 'invalid_grammar'"
+                  type="button"
+                  class="retry-btn"
+                  @click="helpOpen = true"
+                >
+                  查看文法书写规范
+                </button>
+              </div>
             </div>
 
-            <!-- 加载中 -->
-            <div v-else-if="analyzer.loading.value && !analyzer.response.value" class="empty-state">
-              正在调用后端引擎计算集合与分析表...
+            <div v-else-if="analyzer.loading.value && !analyzer.matchedSnapshot.value" class="empty-state">
+              正在调用后端分析引擎计算集合与分析表...
             </div>
 
-            <!-- 结果视图 -->
-            <template v-else-if="analyzer.response.value?.grammar">
+            <template v-else-if="analyzer.matchedSnapshot.value?.response.grammar">
               <LL1ResultView
                 v-if="ll1Result"
-                :grammar="analyzer.response.value.grammar"
+                :grammar="analyzer.matchedSnapshot.value.response.grammar"
                 :result="ll1Result"
+                :active-meta="currentActiveMeta"
+                @locate-nonterminal="handleLocateNonterminal"
               />
               <OperatorResultView
                 v-else-if="operatorResult"
-                :grammar="analyzer.response.value.grammar"
+                :grammar="analyzer.matchedSnapshot.value.response.grammar"
                 :result="operatorResult"
+                :active-meta="currentActiveMeta"
               />
               <LR0ResultView
                 v-else-if="lr0Result"
-                :grammar="analyzer.response.value.grammar"
+                :grammar="analyzer.matchedSnapshot.value.response.grammar"
                 :result="lr0Result"
+                :active-meta="currentActiveMeta"
               />
               <TransformResultView
-                v-else-if="transformResult && (analyzer.responseMethod.value === 'left-recursion' || analyzer.responseMethod.value === 'factor')"
-                :original-grammar="analyzer.response.value.grammar"
+                v-else-if="
+                  transformResult &&
+                  (analyzer.matchedSnapshot.value.method === 'left-recursion' ||
+                    analyzer.matchedSnapshot.value.method === 'factor')
+                "
+                :original-grammar="analyzer.matchedSnapshot.value.response.grammar"
                 :result="transformResult"
-                :mode="analyzer.responseMethod.value"
+                :mode="analyzer.matchedSnapshot.value.method"
+                :disabled="!analyzer.canInteractWithSnapshot.value"
                 @apply-grammar="analyzer.applyTransformedGrammar($event, 'll1')"
               />
             </template>
 
-            <!-- 空状态 -->
             <div v-else class="empty-state">
-              在左侧编辑或导入上下文无关文法后，点击「运行语法分析」查看集合、分析表与推导过程。
+              <template v-if="analyzer.isMethodMismatch.value">
+                已切换至「{{ METHODS.find((m) => m.id === analyzer.method.value)?.label }}」，点击「运行语法分析」生成当前算法的最新结果。
+              </template>
+              <template v-else>
+                在左侧编辑或导入上下文无关文法后，点击「运行语法分析」查看集合、分析表、自动机与推导回放。
+              </template>
             </div>
           </div>
         </section>
 
-        <div class="trace-pane-wrap">
-          <TracePanel
-            :trace="analyzer.response.value?.trace"
-            :input-error="analyzer.response.value?.inputError"
-            :is-transform="analyzer.isTransformMethod.value"
-            :loading="analyzer.loading.value"
+        <!-- 纵向拖动分隔条 + 下半区轨迹回放（变换模式下自动收起，避免空占空间） -->
+        <template v-if="showTracePane">
+          <div
+            v-if="!traceCollapsed"
+            class="resize-handle-h"
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="拖动调整分析过程高度"
+            data-testid="resize-trace-handle"
+            @pointerdown="startResizeTrace"
           />
-        </div>
+
+          <div
+            class="trace-pane-wrap"
+            :style="{ height: traceCollapsed ? '38px' : traceHeight + 'px' }"
+          >
+            <TracePanel
+              :trace="activeTrace"
+              :input-error="analyzer.matchedSnapshot.value?.response.inputError"
+              :loading="analyzer.loading.value"
+              :disabled="playbackDisabled"
+              :collapsed="traceCollapsed"
+              :current-index="playback.currentIndex.value"
+              :current-step="playback.currentStep.value"
+              :is-playing="playback.isPlaying.value"
+              :speed-ms="playback.speedMs.value"
+              :can-step-prev="playback.canStepPrev.value"
+              :can-step-next="playback.canStepNext.value"
+              @first="playback.first"
+              @prev="playback.prev"
+              @next="playback.next"
+              @last="playback.last"
+              @toggle-play="playback.togglePlay"
+              @jump-to="playback.jumpTo"
+              @set-speed="playback.setSpeed"
+              @toggle-collapse="traceCollapsed = !traceCollapsed"
+            />
+          </div>
+        </template>
       </div>
     </main>
+
+    <!-- 底部精简状态与快捷键提示条（Raycast 风格） -->
+    <footer class="statusbar">
+      <div class="status-left mono">
+        <template v-if="analyzer.matchedSnapshot.value?.response.grammar">
+          <span>开始符号 {{ analyzer.matchedSnapshot.value.response.grammar.start }}</span>
+          <span class="sep">·</span>
+          <span>{{ analyzer.matchedSnapshot.value.response.grammar.nonterminals.length }} 非终结符</span>
+          <span class="sep">·</span>
+          <span>{{ analyzer.matchedSnapshot.value.response.grammar.terminals.length }} 终结符</span>
+          <span class="sep">·</span>
+          <span>{{ analyzer.matchedSnapshot.value.response.grammar.productions.length }} 产生式</span>
+          <span class="sep">·</span>
+          <span>{{ analyzer.matchedSnapshot.value.durationMs }} ms</span>
+        </template>
+        <span v-else>就绪</span>
+      </div>
+
+      <div class="status-right">
+        <span class="shortcut-hint"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">↵</kbd> 运行</span>
+        <template v-if="showTracePane && playback.hasSteps.value">
+          <span class="shortcut-hint"><kbd class="keycap">←</kbd><kbd class="keycap">→</kbd> 步进</span>
+          <span class="shortcut-hint"><kbd class="keycap">Space</kbd> 播放</span>
+        </template>
+      </div>
+    </footer>
 
     <HelpModal :open="helpOpen" @close="helpOpen = false" />
   </div>
@@ -427,15 +748,19 @@ onMounted(async () => {
   background: var(--bg-canvas);
 }
 
+.workbench-shell.is-resizing {
+  user-select: none;
+}
+
 .topbar {
-  height: 48px;
-  padding: 0 16px;
+  height: 46px;
+  padding: 0 14px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 14px;
   flex-shrink: 0;
 }
 
@@ -450,24 +775,17 @@ onMounted(async () => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: var(--radius-md);
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
   background: var(--accent);
   color: #fff;
 }
 
 .brand-name {
   font-weight: 600;
-  font-size: 13.5px;
+  font-size: 13px;
   letter-spacing: -0.01em;
-}
-
-.brand-sub {
-  font-size: 12px;
-  color: var(--text-muted);
-  padding-left: 8px;
-  border-left: 1px solid var(--border-subtle);
 }
 
 .method-tabs {
@@ -482,16 +800,15 @@ onMounted(async () => {
 }
 
 .method-tab {
-  padding: 5px 11px;
+  padding: 4px 12px;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .method-tab:hover {
@@ -501,15 +818,15 @@ onMounted(async () => {
 
 .method-tab.is-active {
   background: var(--bg-surface);
-  color: var(--accent);
+  color: var(--text-primary);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  box-shadow: var(--shadow-xs);
 }
 
 .topbar-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
@@ -517,11 +834,13 @@ onMounted(async () => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 10px;
+  height: 28px;
+  padding: 0 10px;
   border-radius: 999px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-subtle);
-  font-size: 12px;
+  font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -542,73 +861,127 @@ onMounted(async () => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: var(--radius-md);
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
   cursor: pointer;
 }
 
-.icon-btn:hover {
+.icon-btn:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
 
-.workspace-grid {
+.icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.workspace-body {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(350px, 37%) minmax(0, 1fr);
+  display: flex;
+  overflow: hidden;
+}
+
+.collapsed-rail {
+  width: 44px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.rail-label {
+  writing-mode: vertical-rl;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  letter-spacing: 0.1em;
 }
 
 .left-pane {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
   background: var(--bg-surface);
-  border-right: 1px solid var(--border-subtle);
+}
+
+.resize-handle-v {
+  width: 5px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  background: transparent;
+  border-left: 1px solid var(--border-subtle);
+  transition: background-color 150ms ease;
+}
+
+.resize-handle-v:hover {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+}
+
+.resize-handle-h {
+  height: 5px;
+  flex-shrink: 0;
+  cursor: row-resize;
+  background: transparent;
+  border-top: 1px solid var(--border-subtle);
+  transition: background-color 150ms ease;
+}
+
+.resize-handle-h:hover {
+  background: var(--accent-soft);
+  border-top-color: var(--accent);
 }
 
 .pane-toolbar {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 10px 12px;
+  gap: 5px;
+  padding: 8px 10px;
   background: var(--bg-subtle);
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.select-wrap {
+.example-select {
   flex: 1;
   min-width: 0;
-}
-
-.example-select {
-  width: 100%;
-  height: 30px;
+  height: 28px;
   padding: 0 8px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
-  font-size: 12.5px;
+  font-size: 12px;
   cursor: pointer;
 }
 
 .tool-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 9px;
-  border-radius: var(--radius-md);
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
+}
+
+.tool-btn.icon-only {
+  width: 28px;
+  padding: 0;
 }
 
 .tool-btn:hover {
@@ -619,10 +992,10 @@ onMounted(async () => {
 .editor-section {
   flex: 1;
   min-height: 0;
-  padding: 12px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .editor-header {
@@ -630,6 +1003,25 @@ onMounted(async () => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.editor-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.file-chip {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--accent-soft);
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 140px;
 }
 
 .field-label {
@@ -650,8 +1042,8 @@ onMounted(async () => {
 }
 
 .mini-btn {
-  padding: 1px 7px;
-  border-radius: var(--radius-sm);
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
   border: 1px solid var(--border-subtle);
   background: var(--bg-subtle);
   color: var(--text-secondary);
@@ -670,8 +1062,20 @@ onMounted(async () => {
   min-height: 0;
 }
 
+.line-diag-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--err-border);
+  background: var(--err-bg);
+  color: var(--err-text);
+  font-size: 12px;
+}
+
 .input-section {
-  padding: 12px;
+  padding: 10px 12px 12px;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-subtle);
   display: flex;
@@ -682,30 +1086,30 @@ onMounted(async () => {
 
 .token-input {
   width: 100%;
-  height: 34px;
+  height: 32px;
   padding: 0 10px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .token-input:focus {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-ring);
 }
 
 .token-input:disabled {
   background: var(--bg-subtle);
-  color: var(--text-muted);
+  color: var(--text-faint);
   cursor: not-allowed;
 }
 
 .run-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 .run-btn {
@@ -714,13 +1118,13 @@ onMounted(async () => {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 34px;
+  height: 32px;
   padding: 0 14px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   border: none;
   background: var(--accent);
   color: #fff;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
 }
@@ -734,44 +1138,61 @@ onMounted(async () => {
   cursor: wait;
 }
 
-.latency-pill {
-  padding: 3px 8px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  color: var(--text-muted);
-  font-size: 11.5px;
-}
-
 .right-pane {
-  display: grid;
-  grid-template-rows: minmax(0, 1.35fr) minmax(210px, 0.85fr);
-  min-height: 0;
+  flex: 1;
   min-width: 0;
-}
-
-.analysis-pane {
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  min-width: 0;
-  background: var(--bg-canvas);
 }
 
-.pane-head {
+.stale-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 9px 16px;
-  background: var(--bg-subtle);
-  border-bottom: 1px solid var(--border-subtle);
+  gap: 10px;
+  padding: 6px 14px;
+  background: var(--warn-bg);
+  border-bottom: 1px solid var(--warn-border);
+  color: var(--warn-text);
+  font-size: 12px;
   flex-shrink: 0;
 }
 
-.pane-title {
-  font-size: 12.5px;
+.stale-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stale-action {
+  padding: 3px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--warn-border);
+  background: var(--bg-surface);
+  color: var(--warn-text);
+  font-size: 11.5px;
   font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.stale-action:hover {
+  background: var(--warn-bg);
+}
+
+.analysis-pane {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-canvas);
+  transition: opacity 150ms ease;
+}
+
+.analysis-pane.is-stale-surface {
+  opacity: 0.72;
 }
 
 .analysis-body {
@@ -779,15 +1200,70 @@ onMounted(async () => {
   min-height: 0;
   overflow: auto;
   padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
 }
 
 .trace-pane-wrap {
-  min-height: 0;
+  flex-shrink: 0;
+  min-height: 38px;
   min-width: 0;
 }
 
+.error-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.err-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.err-code {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--err-border);
+  background: var(--bg-surface);
+}
+
+.err-msg {
+  margin: 0;
+  font-weight: 500;
+}
+
+.err-hint {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.88;
+}
+
+.err-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.retry-btn {
+  padding: 5px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--err-border);
+  background: var(--bg-surface);
+  color: var(--err-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.retry-btn:hover {
+  background: var(--err-bg);
+}
+
 .empty-state {
-  padding: 28px 16px;
+  padding: 36px 20px;
   text-align: center;
   color: var(--text-muted);
   border: 1px dashed var(--border-strong);
@@ -795,29 +1271,44 @@ onMounted(async () => {
   background: var(--bg-surface);
 }
 
-.err-head {
+.statusbar {
+  height: 28px;
+  padding: 0 14px;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.status-left {
   display: flex;
   align-items: center;
   gap: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
-.err-msg {
-  margin: 6px 0 0;
+.sep {
+  color: var(--text-faint);
 }
 
-.retry-btn {
-  margin-top: 10px;
-  padding: 5px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--err-border);
-  background: var(--bg-surface);
-  color: var(--err-text);
-  font-size: 12px;
-  cursor: pointer;
+.status-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
 }
 
-.retry-btn:hover {
-  background: var(--err-bg);
+.shortcut-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .sr-only {
@@ -844,7 +1335,7 @@ onMounted(async () => {
   }
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1020px) {
   .workbench-shell {
     height: auto;
     min-height: 100vh;
@@ -857,25 +1348,28 @@ onMounted(async () => {
     padding: 8px 12px;
   }
 
-  .brand-sub {
-    display: none;
-  }
-
-  .workspace-grid {
-    grid-template-columns: 1fr;
+  .workspace-body {
+    flex-direction: column;
+    overflow: visible;
   }
 
   .left-pane {
-    border-right: none;
+    width: 100% !important;
     border-bottom: 1px solid var(--border-subtle);
   }
 
-  .editor-wrap {
-    height: 240px;
+  .resize-handle-v,
+  .resize-handle-h,
+  .statusbar .status-right {
+    display: none;
   }
 
-  .right-pane {
-    grid-template-rows: auto auto;
+  .editor-wrap {
+    height: 220px;
+  }
+
+  .trace-pane-wrap {
+    height: 320px !important;
   }
 }
 </style>

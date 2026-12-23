@@ -1,109 +1,95 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, shallowRef } from 'vue'
 import { AlertTriangle, CheckCircle2 } from 'lucide-vue-next'
 import {
   formatProduction,
   sortedSetKeys,
   type Grammar,
   type LL1Result,
+  type StepMeta,
 } from '../types/api'
 
 const props = defineProps<{
   grammar: Grammar
   result: LL1Result
+  activeMeta?: StepMeta | null
 }>()
+
+const emit = defineEmits<{
+  locateNonterminal: [nt: string]
+}>()
+
+const activeTab = shallowRef<'table' | 'sets'>('table')
 
 const tableCols = computed(() => [...props.grammar.terminals, '#'])
 
 function cellIndices(nt: string, col: string): number[] {
   return props.result.table[nt]?.[col] ?? []
 }
+
+function isActiveCell(nt: string, col: string): boolean {
+  const m = props.activeMeta
+  if (!m || !m.nonterminal || !m.terminal) return false
+  return m.nonterminal === nt && m.terminal === col
+}
+
+function isActiveProduction(idx: number): boolean {
+  return props.activeMeta?.production === idx
+}
 </script>
 
 <template>
-  <div class="result-stack">
-    <div :class="['diagnostic-box', result.isLL1 ? 'is-ok' : 'is-warn']">
-      <div class="diag-header">
-        <CheckCircle2 v-if="result.isLL1" :size="15" />
-        <AlertTriangle v-else :size="15" />
-        <strong>
-          {{ result.isLL1 ? '当前文法满足 LL(1) 条件' : '当前文法不是 LL(1) 文法' }}
-        </strong>
+  <div class="result-view">
+    <div class="view-bar">
+      <div class="subtabs" role="tablist" aria-label="LL(1) 结果视图切换">
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'table'"
+          :class="['subtab-btn', { 'is-active': activeTab === 'table' }]"
+          data-testid="ll1-tab-table"
+          @click="activeTab = 'table'"
+        >
+          预测分析表 M[A, a]
+          <span class="subtab-count">{{ result.conflicts.length > 0 ? `${result.conflicts.length} 冲突` : '无冲突' }}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'sets'"
+          :class="['subtab-btn', { 'is-active': activeTab === 'sets' }]"
+          data-testid="ll1-tab-sets"
+          @click="activeTab = 'sets'"
+        >
+          FIRST / FOLLOW / SELECT
+          <span class="subtab-count">{{ grammar.nonterminals.length }} NT</span>
+        </button>
       </div>
-      <ul v-if="result.conflicts.length > 0" class="conflict-list mono">
+
+      <span :class="['badge', result.isLL1 ? 'badge-ok' : 'badge-warn']">
+        <CheckCircle2 v-if="result.isLL1" :size="12" />
+        <AlertTriangle v-else :size="12" />
+        {{ result.isLL1 ? '满足 LL(1)' : '非 LL(1)' }}
+      </span>
+    </div>
+
+    <div v-if="result.conflicts.length > 0" class="diagnostic-box is-warn">
+      <div class="diag-title">冲突与约束诊断</div>
+      <ul class="conflict-list mono">
         <li v-for="(c, idx) in result.conflicts" :key="idx">{{ c }}</li>
       </ul>
     </div>
 
-    <div class="section-block">
-      <div class="section-title">
-        <span>FIRST 与 FOLLOW 集合</span>
-        <span class="meta-hint">{{ grammar.nonterminals.length }} 个非终结符</span>
-      </div>
-      <div class="table-scroll">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>非终结符</th>
-              <th>FIRST</th>
-              <th>FOLLOW</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="nt in grammar.nonterminals" :key="nt">
-              <td><strong>{{ nt }}</strong></td>
-              <td>
-                <span v-for="sym in sortedSetKeys(result.first[nt])" :key="sym" class="token-chip">
-                  {{ sym }}
-                </span>
-                <span v-if="sortedSetKeys(result.first[nt]).length === 0" class="cell-empty">∅</span>
-              </td>
-              <td>
-                <span v-for="sym in sortedSetKeys(result.follow[nt])" :key="sym" class="token-chip">
-                  {{ sym }}
-                </span>
-                <span v-if="sortedSetKeys(result.follow[nt]).length === 0" class="cell-empty">∅</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="section-block">
-      <div class="section-title">
-        <span>SELECT 集合与产生式编号</span>
-        <span class="meta-hint">{{ grammar.productions.length }} 条产生式</span>
-      </div>
-      <div class="table-scroll">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>编号</th>
-              <th>产生式</th>
-              <th>SELECT</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(prod, idx) in grammar.productions" :key="idx">
-              <td class="cell-empty">#{{ idx }}</td>
-              <td>{{ formatProduction(prod) }}</td>
-              <td>
-                <span v-for="sym in sortedSetKeys(result.select[idx])" :key="sym" class="token-chip">
-                  {{ sym }}
-                </span>
-                <span v-if="sortedSetKeys(result.select[idx]).length === 0" class="cell-empty">∅</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="section-block">
+    <!-- 预测分析表视图（默认首屏核心） -->
+    <div v-show="activeTab === 'table'" class="section-block">
       <div class="section-title">
         <span>LL(1) 预测分析表 M[A, a]</span>
-        <span class="meta-hint">单元格冲突以琥珀色高亮并完整保留</span>
+        <span class="meta-hint">
+          <template v-if="activeMeta?.nonterminal && activeMeta?.terminal">
+            回放联动：当前查表 <strong class="mono">M[{{ activeMeta.nonterminal }}, {{ activeMeta.terminal }}]</strong>
+          </template>
+          <template v-else>点击非终结符行头可在编辑器中定位对应产生式</template>
+        </span>
       </div>
       <div class="table-scroll">
         <table class="data-table">
@@ -115,14 +101,20 @@ function cellIndices(nt: string, col: string): number[] {
           </thead>
           <tbody>
             <tr v-for="nt in grammar.nonterminals" :key="nt">
-              <td><strong>{{ nt }}</strong></td>
+              <td>
+                <button type="button" class="nt-link mono" @click="emit('locateNonterminal', nt)">
+                  {{ nt }}
+                </button>
+              </td>
               <td
                 v-for="col in tableCols"
                 :key="col"
                 :class="{
                   'cell-conflict': cellIndices(nt, col).length > 1,
+                  'cell-active-link': isActiveCell(nt, col),
                   'cell-empty': cellIndices(nt, col).length === 0,
                 }"
+                :data-testid="`ll1-cell-${nt}-${col}`"
               >
                 <template v-if="cellIndices(nt, col).length === 0">—</template>
                 <div v-else class="cell-lines">
@@ -136,31 +128,137 @@ function cellIndices(nt: string, col: string): number[] {
         </table>
       </div>
     </div>
+
+    <!-- 集合视图 -->
+    <div v-show="activeTab === 'sets'" class="sets-stack">
+      <div class="section-block">
+        <div class="section-title">
+          <span>FIRST 与 FOLLOW 集合</span>
+          <span class="meta-hint">{{ grammar.nonterminals.length }} 个非终结符</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>非终结符</th>
+                <th>FIRST</th>
+                <th>FOLLOW</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="nt in grammar.nonterminals"
+                :key="nt"
+                :class="{ 'row-active-link': activeMeta?.nonterminal === nt }"
+              >
+                <td>
+                  <button type="button" class="nt-link mono" @click="emit('locateNonterminal', nt)">
+                    {{ nt }}
+                  </button>
+                </td>
+                <td>
+                  <span v-for="sym in sortedSetKeys(result.first[nt])" :key="sym" class="token-chip">
+                    {{ sym }}
+                  </span>
+                  <span v-if="sortedSetKeys(result.first[nt]).length === 0" class="cell-empty">∅</span>
+                </td>
+                <td>
+                  <span v-for="sym in sortedSetKeys(result.follow[nt])" :key="sym" class="token-chip">
+                    {{ sym }}
+                  </span>
+                  <span v-if="sortedSetKeys(result.follow[nt]).length === 0" class="cell-empty">∅</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="section-block">
+        <div class="section-title">
+          <span>SELECT 集合与产生式编号</span>
+          <span class="meta-hint">{{ grammar.productions.length }} 条产生式</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>编号</th>
+                <th>产生式</th>
+                <th>SELECT</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="(prod, idx) in grammar.productions"
+                :key="idx"
+                :class="{ 'row-active-link': isActiveProduction(idx) }"
+              >
+                <td class="cell-empty">#{{ idx }}</td>
+                <td>{{ formatProduction(prod) }}</td>
+                <td>
+                  <span v-for="sym in sortedSetKeys(result.select[idx])" :key="sym" class="token-chip">
+                    {{ sym }}
+                  </span>
+                  <span v-if="sortedSetKeys(result.select[idx]).length === 0" class="cell-empty">∅</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.result-stack {
+.result-view {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
-.diag-header {
+.view-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.diag-title {
+  font-weight: 600;
+  margin-bottom: 4px;
 }
 
 .conflict-list {
-  margin: 6px 0 0;
+  margin: 0;
   padding-left: 18px;
   font-size: 12px;
+}
+
+.sets-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 .meta-hint {
   font-weight: 400;
   color: var(--text-muted);
+}
+
+.nt-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-weight: 700;
+  color: var(--cfg-nt);
+  cursor: pointer;
+}
+
+.nt-link:hover {
+  text-decoration: underline;
 }
 
 .cell-lines {
