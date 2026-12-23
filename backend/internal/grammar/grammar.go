@@ -14,12 +14,26 @@ const (
 	End = "#"
 )
 
+// TraceStatus 表示语法分析轨迹的最终结论分类。
+type TraceStatus string
+
+const (
+	// TraceAccepted 表示分析成功并接受输入串。
+	TraceAccepted TraceStatus = "accepted"
+	// TraceRejected 表示分析正常完成，但输入串不符合文法。
+	TraceRejected TraceStatus = "rejected"
+	// TraceInconclusive 表示因文法冲突、非有效文法或资源超限而无法得出确定性结论。
+	TraceInconclusive TraceStatus = "inconclusive"
+)
+
 // Limits 定义文法与输入的规模保护上限。
 type Limits struct {
 	MaxProductions  int
 	MaxNonterminals int
 	MaxTerminals    int
 	MaxInputTokens  int
+	MaxRightLength  int
+	MaxTotalSymbols int
 }
 
 // DefaultLimits 返回默认规模限制。
@@ -29,6 +43,24 @@ func DefaultLimits() Limits {
 		MaxNonterminals: 100,
 		MaxTerminals:    150,
 		MaxInputTokens:  1000,
+		MaxRightLength:  64,
+		MaxTotalSymbols: 2000,
+	}
+}
+
+// TraceLimits 定义单次语法分析过程的步数、栈深度及轨迹规模保护上限。
+type TraceLimits struct {
+	MaxSteps        int
+	MaxStackDepth   int
+	MaxTraceSymbols int
+}
+
+// DefaultTraceLimits 返回默认分析执行限制。
+func DefaultTraceLimits() TraceLimits {
+	return TraceLimits{
+		MaxSteps:        10000,
+		MaxStackDepth:   2000,
+		MaxTraceSymbols: 200000,
 	}
 }
 
@@ -113,17 +145,35 @@ func (g Grammar) IsNT(x string) bool {
 	return Contains(g.Nonterminals, x)
 }
 
+// TotalSymbols 返回文法所有产生式右部的符号总数。
+func (g Grammar) TotalSymbols() int {
+	total := 0
+	for _, p := range g.Productions {
+		total += len(p.Right)
+	}
+	return total
+}
+
 // ValidateLimits 检查文法规模是否在允许范围内。
 func (g Grammar) ValidateLimits(limits Limits) error {
-	if limits.MaxProductions > 0 && len(g.Productions) > limits.MaxProductions ||
-		limits.MaxNonterminals > 0 && len(g.Nonterminals) > limits.MaxNonterminals ||
-		limits.MaxTerminals > 0 && len(g.Terminals) > limits.MaxTerminals {
-		return fmt.Errorf(
-			"超出文法规模限制：%d 条产生式、%d 个非终结符、%d 个终结符",
-			limits.MaxProductions,
-			limits.MaxNonterminals,
-			limits.MaxTerminals,
-		)
+	if limits.MaxProductions > 0 && len(g.Productions) > limits.MaxProductions {
+		return fmt.Errorf("产生式数量 %d 超过上限 %d", len(g.Productions), limits.MaxProductions)
+	}
+	if limits.MaxNonterminals > 0 && len(g.Nonterminals) > limits.MaxNonterminals {
+		return fmt.Errorf("非终结符数量 %d 超过上限 %d", len(g.Nonterminals), limits.MaxNonterminals)
+	}
+	if limits.MaxTerminals > 0 && len(g.Terminals) > limits.MaxTerminals {
+		return fmt.Errorf("终结符数量 %d 超过上限 %d", len(g.Terminals), limits.MaxTerminals)
+	}
+	totalSymbols := 0
+	for _, p := range g.Productions {
+		if limits.MaxRightLength > 0 && len(p.Right) > limits.MaxRightLength {
+			return fmt.Errorf("产生式 %q 右部长度 %d 超过上限 %d", p.String(), len(p.Right), limits.MaxRightLength)
+		}
+		totalSymbols += len(p.Right)
+	}
+	if limits.MaxTotalSymbols > 0 && totalSymbols > limits.MaxTotalSymbols {
+		return fmt.Errorf("文法总符号数 %d 超过上限 %d", totalSymbols, limits.MaxTotalSymbols)
 	}
 	return nil
 }
@@ -226,13 +276,16 @@ type Step struct {
 
 // Trace 表示完整的语法分析执行轨迹。
 type Trace struct {
-	Accepted bool   `json:"accepted"`
-	Steps    []Step `json:"steps"`
-	Error    string `json:"error,omitempty"`
+	Status       TraceStatus `json:"status"`
+	Accepted     bool        `json:"accepted"`
+	Steps        []Step      `json:"steps"`
+	Error        string      `json:"error,omitempty"`
+	totalSymbols int
 }
 
 // Add 记录一步分析快照。
 func (t *Trace) Add(stack, input []string, action string) {
+	t.totalSymbols += len(stack) + len(input)
 	t.Steps = append(t.Steps, Step{
 		Number: len(t.Steps) + 1,
 		Stack:  Clone(stack),
@@ -241,8 +294,46 @@ func (t *Trace) Add(stack, input []string, action string) {
 	})
 }
 
-// Fail 记录拒绝原因并追加最终失败步骤。
-func (t *Trace) Fail(stack, input []string, reason string) {
+// Accept 标记输入串被文法接受并追加最终步骤。
+func (t *Trace) Accept(stack, input []string, action string) {
+	t.Status = TraceAccepted
+	t.Accepted = true
+	t.Error = ""
+	t.Add(stack, input, action)
+}
+
+// Reject 标记输入串因语法错误被拒绝并追加最终步骤。
+func (t *Trace) Reject(stack, input []string, reason string) {
+	t.Status = TraceRejected
+	t.Accepted = false
 	t.Error = reason
 	t.Add(stack, input, "拒绝: "+reason)
+}
+
+// Inconclusive 标记因文法冲突或资源超限而无法完成确定性分析。
+func (t *Trace) Inconclusive(stack, input []string, reason string) {
+	t.Status = TraceInconclusive
+	t.Accepted = false
+	t.Error = reason
+	t.Add(stack, input, "中止: "+reason)
+}
+
+// Fail 为兼容旧调用保留，语义等价于 Reject。
+func (t *Trace) Fail(stack, input []string, reason string) {
+	t.Reject(stack, input, reason)
+}
+
+// CheckLimits 检查当前分析栈深度与累计轨迹规模是否超限。
+// 若超限，将轨迹置为 inconclusive 并返回 false。
+func (t *Trace) CheckLimits(stack, input []string, limits TraceLimits) bool {
+	if limits.MaxStackDepth > 0 && len(stack) > limits.MaxStackDepth {
+		t.Inconclusive(stack, input, fmt.Sprintf("分析栈深度 %d 超过上限 %d", len(stack), limits.MaxStackDepth))
+		return false
+	}
+	nextSymbols := t.totalSymbols + len(stack) + len(input)
+	if limits.MaxTraceSymbols > 0 && nextSymbols > limits.MaxTraceSymbols {
+		t.Inconclusive(stack, input, fmt.Sprintf("累计分析轨迹规模 %d 超过上限 %d", nextSymbols, limits.MaxTraceSymbols))
+		return false
+	}
+	return true
 }

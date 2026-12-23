@@ -73,9 +73,20 @@ func TestValidateLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := g.ValidateLimits(Limits{MaxProductions: 3, MaxNonterminals: 10, MaxTerminals: 10}); err == nil {
-		t.Fatal("expected limit error")
+		t.Fatal("expected max productions limit error")
 	}
 	if err := g.ValidateLimits(DefaultLimits()); err != nil {
 		t.Fatalf("unexpected limit error: %v", err)
+	}
+
+	longRHS, err := Parse("S -> a b c d e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := longRHS.ValidateLimits(Limits{MaxRightLength: 3}); err == nil || !strings.Contains(err.Error(), "右部长度") {
+		t.Fatalf("expected max right length error, got %v", err)
+	}
+	if err := longRHS.ValidateLimits(Limits{MaxTotalSymbols: 4}); err == nil || !strings.Contains(err.Error(), "总符号数") {
+		t.Fatalf("expected max total symbols error, got %v", err)
 	}
 }

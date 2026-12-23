@@ -125,6 +125,9 @@ func TestAnalyzeMethods(t *testing.T) {
 				if resp.Trace == nil || resp.Trace.Accepted != *tc.wantAccept {
 					t.Fatalf("unexpected trace: %+v", resp.Trace)
 				}
+				if *tc.wantAccept && resp.Trace.Status != "accepted" {
+					t.Fatalf("expected trace status accepted, got %q", resp.Trace.Status)
+				}
 			}
 		})
 	}
