@@ -323,17 +323,65 @@ func (t *Trace) Fail(stack, input []string, reason string) {
 	t.Reject(stack, input, reason)
 }
 
+// TotalRecordedSymbols 返回轨迹中已记录的累计符号数量（所有步骤 stack 与 input 长度之和）。
+func (t Trace) TotalRecordedSymbols() int {
+	return t.totalSymbols
+}
+
+func truncateSlice(xs []string, limit int) []string {
+	if limit <= 0 {
+		return []string{}
+	}
+	if len(xs) <= limit {
+		return Clone(xs)
+	}
+	if limit == 1 {
+		return []string{"..."}
+	}
+	out := make([]string, limit)
+	copy(out, xs[:limit-1])
+	out[limit-1] = "..."
+	return out
+}
+
 // CheckLimits 检查当前分析栈深度与累计轨迹规模是否超限。
-// 若超限，将轨迹置为 inconclusive 并返回 false。
+// 若超限，按剩余预算截断终止快照，将轨迹置为 inconclusive 并返回 false，
+// 从而严格保证终止快照不会导致累计轨迹规模或栈深度越界。
 func (t *Trace) CheckLimits(stack, input []string, limits TraceLimits) bool {
+	var reason string
 	if limits.MaxStackDepth > 0 && len(stack) > limits.MaxStackDepth {
-		t.Inconclusive(stack, input, fmt.Sprintf("分析栈深度 %d 超过上限 %d", len(stack), limits.MaxStackDepth))
-		return false
+		reason = fmt.Sprintf("分析栈深度 %d 超过上限 %d", len(stack), limits.MaxStackDepth)
+	} else if limits.MaxTraceSymbols > 0 && t.totalSymbols+len(stack)+len(input) > limits.MaxTraceSymbols {
+		reason = fmt.Sprintf("累计分析轨迹规模 %d 超过上限 %d", t.totalSymbols+len(stack)+len(input), limits.MaxTraceSymbols)
 	}
-	nextSymbols := t.totalSymbols + len(stack) + len(input)
-	if limits.MaxTraceSymbols > 0 && nextSymbols > limits.MaxTraceSymbols {
-		t.Inconclusive(stack, input, fmt.Sprintf("累计分析轨迹规模 %d 超过上限 %d", nextSymbols, limits.MaxTraceSymbols))
-		return false
+	if reason == "" {
+		return true
 	}
-	return true
+
+	snapStack := Clone(stack)
+	snapInput := Clone(input)
+	if limits.MaxStackDepth > 0 && len(snapStack) > limits.MaxStackDepth {
+		snapStack = truncateSlice(snapStack, limits.MaxStackDepth)
+	}
+	if limits.MaxTraceSymbols > 0 {
+		remaining := limits.MaxTraceSymbols - t.totalSymbols
+		if remaining <= 0 {
+			snapStack = []string{}
+			snapInput = []string{}
+		} else if len(snapStack)+len(snapInput) > remaining {
+			stackBudget := remaining / 2
+			if stackBudget > len(snapStack) {
+				stackBudget = len(snapStack)
+			}
+			inputBudget := remaining - stackBudget
+			if inputBudget > len(snapInput) {
+				inputBudget = len(snapInput)
+				stackBudget = remaining - inputBudget
+			}
+			snapStack = truncateSlice(snapStack, stackBudget)
+			snapInput = truncateSlice(snapInput, inputBudget)
+		}
+	}
+	t.Inconclusive(snapStack, snapInput, reason)
+	return false
 }

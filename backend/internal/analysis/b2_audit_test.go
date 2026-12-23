@@ -184,6 +184,8 @@ func TestB2TraceResourceLimits(t *testing.T) {
 	}
 	if tr := parseLL1WithLimits(gLL, rLL, toks, grammar.TraceLimits{MaxSteps: 100, MaxStackDepth: 100, MaxTraceSymbols: 25}); tr.Status != grammar.TraceInconclusive || !strings.Contains(tr.Error, "轨迹规模") {
 		t.Fatalf("expected LL1 trace size limit inconclusive, got %+v", tr)
+	} else if tr.TotalRecordedSymbols() > 25 {
+		t.Fatalf("expected truncated terminal snapshot to stay within MaxTraceSymbols=25, got %d", tr.TotalRecordedSymbols())
 	}
 
 	// Operator 步数限制

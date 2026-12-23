@@ -90,3 +90,33 @@ func TestValidateLimits(t *testing.T) {
 		t.Fatalf("expected max total symbols error, got %v", err)
 	}
 }
+
+func TestTraceTerminalSnapshotRespectsLimits(t *testing.T) {
+	// 1. 轨迹符号上限触发时，终止快照必须按剩余预算截断，不越界
+	tr := Trace{Steps: []Step{}}
+	limits := TraceLimits{MaxSteps: 100, MaxStackDepth: 10, MaxTraceSymbols: 10}
+	tr.Add([]string{"#", "E", "T"}, []string{"a", "b", "c", "#"}, "step1") // 7 symbols
+	if tr.CheckLimits([]string{"#", "E", "T", "F"}, []string{"a", "b", "c", "#"}, limits) {
+		t.Fatal("expected CheckLimits to trigger on trace symbol budget")
+	}
+	if tr.Status != TraceInconclusive {
+		t.Fatalf("expected inconclusive status, got %q", tr.Status)
+	}
+	if tr.TotalRecordedSymbols() > limits.MaxTraceSymbols {
+		t.Fatalf("terminal snapshot exceeded MaxTraceSymbols: got %d > %d", tr.TotalRecordedSymbols(), limits.MaxTraceSymbols)
+	}
+
+	// 2. 栈深度上限触发时，终止快照中的 stack 长度不得超过 MaxStackDepth
+	tr2 := Trace{Steps: []Step{}}
+	limits2 := TraceLimits{MaxSteps: 100, MaxStackDepth: 3, MaxTraceSymbols: 100}
+	if tr2.CheckLimits([]string{"#", "A", "B", "C", "D"}, []string{"a", "#"}, limits2) {
+		t.Fatal("expected CheckLimits to trigger on stack depth")
+	}
+	last := tr2.Steps[len(tr2.Steps)-1]
+	if len(last.Stack) > limits2.MaxStackDepth {
+		t.Fatalf("terminal snapshot stack exceeded MaxStackDepth: got %d > %d", len(last.Stack), limits2.MaxStackDepth)
+	}
+	if last.Stack[len(last.Stack)-1] != "..." {
+		t.Fatalf("expected truncation marker '...' in terminal stack, got %v", last.Stack)
+	}
+}
