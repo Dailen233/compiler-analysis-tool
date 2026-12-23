@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/Dailen233/compiler-analysis-tool/backend/internal/grammar"
 )
@@ -95,6 +96,11 @@ func LL1(g grammar.Grammar) LL1Result {
 			if len(r.Table[n][t]) > 1 {
 				r.Conflicts = append(r.Conflicts, fmt.Sprintf("M[%s,%s]: %v", n, t, r.Table[n][t]))
 			}
+		}
+	}
+	if len(r.Conflicts) == 0 {
+		if lr := findLeftRecursive(g, r.First); len(lr) > 0 {
+			r.Conflicts = append(r.Conflicts, "存在左递归（非 LL(1) 文法）: "+strings.Join(lr, ", "))
 		}
 	}
 	r.IsLL1 = len(r.Conflicts) == 0

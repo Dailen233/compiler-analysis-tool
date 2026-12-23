@@ -193,11 +193,12 @@ func (g Grammar) Tokens(input string) ([]string, error) {
 		return []string{}, nil
 	}
 	toks := strings.Fields(input)
-	if len(toks) == 1 && !Contains(g.Terminals, toks[0]) {
+	if len(toks) == 1 && len(g.Terminals) > 0 && !Contains(g.Terminals, toks[0]) {
 		single := true
 		for _, t := range g.Terminals {
 			if utf8.RuneCountInString(t) != 1 {
 				single = false
+				break
 			}
 		}
 		if single {

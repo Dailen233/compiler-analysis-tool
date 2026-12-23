@@ -7,7 +7,10 @@ import (
 	"github.com/Dailen233/compiler-analysis-tool/backend/internal/grammar"
 )
 
-const maxFactorSteps = 500
+const (
+	maxFactorSteps         = 500
+	maxExpandedProductions = 2000
+)
 
 // TransformResult 保存文法改写（左递归消除 / 左公因子提取）的结果与步骤。
 type TransformResult struct {
@@ -68,7 +71,22 @@ func showRules(a string, rs [][]string) string {
 
 // LeftRecursive 使用首符号可达性（包含可空前缀）检测存在左递归的非终结符。
 func LeftRecursive(g grammar.Grammar) []string {
-	ll := LL1(g)
+	first := map[string]grammar.Set{}
+	for _, a := range g.Nonterminals {
+		first[a] = grammar.Set{}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, p := range g.Productions {
+			if first[p.Left].Union(firstSequence(p.Right, first, g)) {
+				changed = true
+			}
+		}
+	}
+	return findLeftRecursive(g, first)
+}
+
+func findLeftRecursive(g grammar.Grammar, first map[string]grammar.Set) []string {
 	edges := map[string]grammar.Set{}
 	for _, a := range g.Nonterminals {
 		edges[a] = grammar.Set{}
@@ -79,7 +97,7 @@ func LeftRecursive(g grammar.Grammar) []string {
 				break
 			}
 			edges[p.Left].Add(s)
-			if !ll.First[s][grammar.Epsilon] {
+			if !first[s][grammar.Epsilon] {
 				break
 			}
 		}
@@ -118,23 +136,38 @@ func EliminateLeftRecursion(g grammar.Grammar) TransformResult {
 	for i, a := range order {
 		for _, b := range order[:i] {
 			next := [][]string{}
+			seen := grammar.Set{}
+			expanded := false
 			for _, rhs := range rules[a] {
 				if len(rhs) > 0 && rhs[0] == b {
+					expanded = true
 					for _, replacement := range rules[b] {
-						next = append(next, append(grammar.Clone(replacement), rhs[1:]...))
+						cand := append(grammar.Clone(replacement), rhs[1:]...)
+						if seen.Add(strings.Join(cand, " ")) {
+							next = append(next, cand)
+							if len(next) > maxExpandedProductions {
+								r.Error = fmt.Sprintf("左递归消除展开后产生式数量超过 %d 上限", maxExpandedProductions)
+								return r
+							}
+						}
 					}
-					r.Steps = append(r.Steps, fmt.Sprintf("在 %s 中展开 %s", a, b))
-				} else {
+				} else if seen.Add(strings.Join(rhs, " ")) {
 					next = append(next, rhs)
 				}
+			}
+			if expanded {
+				r.Steps = append(r.Steps, fmt.Sprintf("在 %s 中展开 %s", a, b))
 			}
 			rules[a] = next
 		}
 		alpha, beta := [][]string{}, [][]string{}
+		removedSelfLoop := false
 		for _, rhs := range rules[a] {
 			if len(rhs) > 0 && rhs[0] == a {
 				if len(rhs) > 1 {
 					alpha = append(alpha, rhs[1:])
+				} else {
+					removedSelfLoop = true
 				}
 			} else {
 				beta = append(beta, rhs)
@@ -143,6 +176,9 @@ func EliminateLeftRecursion(g grammar.Grammar) TransformResult {
 		if len(beta) == 0 {
 			r.Error = "无法使用标准变换：非终结符 " + a + " 无非递归候选"
 			return r
+		}
+		if removedSelfLoop {
+			r.Steps = append(r.Steps, fmt.Sprintf("移除 %s 的自环产生式 %s -> %s", a, a, a))
 		}
 		if len(alpha) == 0 {
 			rules[a] = beta
@@ -161,6 +197,10 @@ func EliminateLeftRecursion(g grammar.Grammar) TransformResult {
 		r.Steps = append(r.Steps, "消除 "+a+" 的直接左递归: "+showRules(a, rules[a])+"; "+showRules(fresh, rules[fresh]))
 	}
 	transformed := rebuild(g, rules)
+	if len(transformed.Productions) > maxExpandedProductions {
+		r.Error = fmt.Sprintf("左递归消除展开后产生式数量超过 %d 上限", maxExpandedProductions)
+		return r
+	}
 	if remain := LeftRecursive(transformed); len(remain) > 0 {
 		r.Error = "标准有序替换后仍存在可空前缀左递归，请先手工改写: " + strings.Join(remain, ", ")
 		return r
