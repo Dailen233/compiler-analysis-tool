@@ -139,9 +139,34 @@ B2 阶段基于 B1 已验收提交 `f1e173fe9b2fdea2768c6ef7e36d344787fc5736` �
   - `2560×1600` (`dpr=1`)：`scrollWidth === clientWidth === 2560`，无横向溢出。
 - 实测通过全部 15+ 场景：默认 LL(1) 工作台、LL(1) 逐步回放与预测表联动、LL(1) 非法串拒绝与冲突无法判定、修改输入后过期横条与禁用回放、算符优先句柄高亮与矩阵联动、LR(0) 自动机拓扑图与节点/项目集/ACTION-GOTO 表联动、左栏折叠与真实拖动调宽（`368px → 448px`）、左递归消除/左公因子提取自动收起轨迹区、非法文法 CodeMirror 行高亮与诊断、真实本地 `.cfg` 文件上传（`DOM.setFileInputFiles`）、深浅主题切换、以及停掉后端后的离线诊断展示；在线全流程零控制台错误。
 
-## 7. 已知局限与后续规划
+## 7. B6 阶段：安全审计、边界加固、独立生产运行与最终验收
 
-- 标准有序左递归消除不支持需要消空预处理才能暴露的可空前缀左递归（如 `S -> A S a | b; A -> ε`），当前已明确检测并报错提示手工改写。
-- 左公因子提取仅针对同一非终结符的直接公共前缀，不自动展开间接左公因子。
-- 语法树 / 归约树可视化因算符优先非终结符候选集合存在多义合并情形，按本阶段规范暂缓，以免展示与真实推导不一致的伪语法树。
-- `cmd/server` 进程启动装配尚未编写独立单测（已通过实时进程 HTTP 冒烟与真实浏览器联调验证）。
+### 7.1 依赖安全审计前后对比
+
+- **审计前（`private/evidence/b6_npm_audit_before_all.json` / `b6_npm_audit_before_prod.json`）**：
+  - 生产依赖（`--omit=dev`）：0 漏洞；
+  - 全部依赖：12 漏洞（2 critical：`tinypool`/`vitest`；2 high：`parse5`/`jsdom`；8 moderate），并存在 `lucide-vue-next`、`whatwg-encoding`、`glob` 弃用提示。
+- **审计后（`private/evidence/b6_npm_audit_after_all.json` / `b6_npm_audit_after_prod.json`）**：
+  - 迁移至维护中的官方图标库 `@lucide/vue@^1.96.0`，升级 `vitest@^5.1.2`、`jsdom@^31.3.0`、`vue-tsc@^3.4.4`、`@vue/test-utils@^2.6.0`、`vite@^6.4.6`。
+  - 生产依赖（`--omit=dev`）：**0 漏洞**；全部依赖降至 **5 moderate（0 critical，0 high）**，且全部来自测试库 `@vue/test-utils -> js-beautify` 上游链，不进入生产打包产物。
+
+### 7.2 B6-P0 交互与边界缺陷修复实证
+
+- 修复前失败日志：`private/evidence/b6_before_fix.log`（`b6_edge_audit.test.ts` 6/6 精准复现异步错误污染、慢健康检查覆盖在线态、全局 `Space`/`Arrow` 劫持按钮与弹窗、Markdown 表格 `|` 未转义）。
+- 修复后通过日志：`private/evidence/b6_after_fix.log`（4 个前端测试文件 **21/21 全部通过**，新增复制失败真实反馈与演示模式切换验证）。
+
+### 7.3 独立生产单二进制与多分辨率浏览器验收
+
+- 执行 `./scripts/build-release.sh`（日志 `private/evidence/b6_release_build.log`）成功构建：
+  - Linux amd64 静态独立程序 `dist/release/compiler-analysis-tool-linux-amd64`（7.1 MB）
+  - Windows amd64 交叉编译程序 `dist/release/compiler-analysis-tool-windows-amd64.exe`（7.3 MB，注：未在 Windows 实机运行，仅完成交叉编译与 PE32+ 格式校验）
+- 停止全部开发服务器后，直接启动独立 Linux 程序监听 `http://127.0.0.1:18086`，运行仓库内可复现脚本 `tests/e2e/browser_acceptance.mjs`（日志 `private/evidence/b6_standalone_e2e.log`）：
+  - `1280×800`、`1920×1080`、`2560×1600`（`dpr=1`）均零横向溢出；
+  - 验证自适应空间分配（1080p 下 LL(1) 预测分析表完整展示、全部 17 步轨迹一屏可见）、课堂演示模式、LR(0) 自动机“当前 / →目标 / ACC”语义、间接左递归变换后一键载入继续 LL(1)、真实文件导入、深浅主题及离线/恢复闭环，在线全流程零控制台错误。
+
+## 8. 已知局限与发布前人工确认项
+
+- 标准有序左递归消除不支持需消空预处理才能暴露的可空前缀左递归（如 `S -> A S a | b; A -> ε`），已明确检测并报错提示手工改写；左公因子提取仅处理直接公共左前缀。
+- 语法树 / 归约树可视化按要求暂缓，以保证不展示与算符优先多候选归约语义冲突的伪语法树。
+- Windows amd64 独立可执行程序已完成交叉编译与 SHA256 校验，但因当前环境为 Linux，正式对外分发前需在真实 Windows 环境执行一次启动验收。
+- `@vue/test-utils -> js-beautify` 链的 5 条开发期 moderate 告警待上游更新后随常规升级消除，不影响生产静态产物安全。
