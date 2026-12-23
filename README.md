@@ -27,27 +27,44 @@
 
 ## 快速上手
 
-### 方式一：单文件生产独立运行（推荐，无需 Node.js / Vite）
+请根据你的使用方式选择对应入口：
 
-使用一键打包脚本生成内置 Vue 静态资源的独立可执行程序：
+### 方式一：下载已构建的独立可执行程序（零环境依赖，无需安装 Go 或 Node.js）
+
+如果你直接获取了发布包（或从 GitHub Actions Artifacts / 正式 Release 下载了单文件程序），**无需安装 Go、Node.js 或任何运行库**：
+
+- **Linux (`amd64`)**：
+  ```bash
+  chmod +x compiler-analysis-tool-linux-amd64
+  ./compiler-analysis-tool-linux-amd64
+  ```
+- **Windows (`amd64`)**：
+  双击 `compiler-analysis-tool-windows-amd64.exe`，或在 PowerShell / 终端中运行：
+  ```powershell
+  .\compiler-analysis-tool-windows-amd64.exe
+  ```
+- **访问与自定义端口**：
+  默认监听 **`http://127.0.0.1:8081`**；如需更改端口（例如 `9090`），Linux 下执行 `COMPILER_ADDR=127.0.0.1:9090 ./compiler-analysis-tool-linux-amd64`，Windows PowerShell 下执行 `$env:COMPILER_ADDR="127.0.0.1:9090"; .\compiler-analysis-tool-windows-amd64.exe`。
+
+> **提示**：GitHub Actions 的 `Artifacts`（构建产物压缩包）供开发与 CI 阶段验证，需登录 GitHub 下载且有保留期限；面向最终用户的长期公开下载入口为正式打标签后的 GitHub `Releases` 页面附件。
+
+### 方式二：从源码一键构建独立程序（需要 Go 1.22+、Node.js 22+、npm 10+）
 
 ```bash
 ./scripts/build-release.sh
 ./dist/release/compiler-analysis-tool-linux-amd64
 ```
 
-启动后直接访问 **`http://127.0.0.1:8081`**（可通过 `COMPILER_ADDR` 覆盖监听地址）。同目录同时产出交叉编译的 `compiler-analysis-tool-windows-amd64.exe` 与 `SHA256SUMS.txt`。
+脚本会自动编译前端静态资源并嵌入 Go 单文件程序，同时在 `dist/release/` 生成 Linux amd64、Windows amd64 可执行文件及 `SHA256SUMS.txt`。
 
-### 方式二：本地前后端分离开发模式
-
-要求：Go 1.22+、Node.js 22+（npm 10+）。
+### 方式三：本地前后端分离开发模式（需要 Go 1.22+、Node.js 22+、npm 10+）
 
 ```bash
-# 一键启动（Go 后端 127.0.0.1:8081 + Vite 前端 127.0.0.1:5173）
+# 一键启动（首次克隆缺少 node_modules 时会自动执行 npm ci）
 ./scripts/dev.sh
 ```
 
-或分两个终端手动启动：
+启动后访问前端 **`http://127.0.0.1:5173`**（自动代理 `/api` 至后端 `127.0.0.1:8081`），按 `Ctrl+C` 一键退出双进程。也可分终端手动启动：
 
 ```bash
 # 终端 1：后端 API 服务
@@ -57,7 +74,7 @@ cd backend && go run ./cmd/server
 cd frontend && npm ci && npm run dev
 ```
 
-### 方式三：Docker 容器运行（非 root 静态镜像）
+### 方式四：Docker 容器运行（可选，多阶段非 root 静态镜像）
 
 ```bash
 docker build -t compiler-analysis-tool:rc1 .
