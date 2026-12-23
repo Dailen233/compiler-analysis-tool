@@ -258,14 +258,43 @@ export function buildAutomatonGraph(result: LR0Result): AutomatonGraph {
       path = `M ${startX} ${topY} C ${startX - 18} ${topY - loopHeight}, ${endX + 18} ${topY - loopHeight}, ${endX} ${topY}`
       labelX = src.x + src.width / 2
       labelY = topY - loopHeight + 8
+    } else if (src.layer === dst.layer) {
+      // 同层节点连线：沿节点外侧弧线绕行，彻底避免竖直穿越中间节点
+      const orderDist = Math.abs(src.order - dst.order)
+      const goingDown = dst.y > src.y
+      if (orderDist === 1) {
+        // 相邻同层节点直接短连线（微偏移区分双向）
+        const xOffset = goingDown ? -12 : 12
+        const sx = src.x + src.width / 2 + (hasReverse ? xOffset : 0)
+        const sy = goingDown ? src.y + src.height : src.y
+        const tx = dst.x + dst.width / 2 + (hasReverse ? xOffset : 0)
+        const ty = goingDown ? dst.y : dst.y + dst.height
+        const midY = (sy + ty) / 2
+        const bend = hasReverse ? (goingDown ? -18 : 18) : 0
+        path = `M ${sx} ${sy} Q ${sx + bend} ${midY}, ${tx} ${ty}`
+        labelX = sx + bend * 0.7 + (goingDown ? -14 : 14)
+        labelY = midY
+      } else {
+        // 跨越中间节点的同层长弧：向上走左侧外绕，向下走右侧外绕，绝不穿模
+        const useLeft = !goingDown
+        const sx = useLeft ? src.x : src.x + src.width
+        const sy = src.y + src.height * (useLeft ? 0.68 : 0.32)
+        const tx = useLeft ? dst.x : dst.x + dst.width
+        const ty = dst.y + dst.height * (useLeft ? 0.32 : 0.68)
+        const arcSpan = 42 + orderDist * 22
+        const ctrlX = useLeft ? sx - arcSpan : sx + arcSpan
+        path = `M ${sx} ${sy} C ${ctrlX} ${sy}, ${ctrlX} ${ty}, ${tx} ${ty}`
+        labelX = useLeft ? ctrlX + 6 : ctrlX - 6
+        labelY = (sy + ty) / 2
+      }
     } else if (isBackward) {
-      // 回边或同层边：绕开节点主干
+      // 跨层回边：从底部优雅弧线绕回前层
       const sx = src.x + src.width / 2
       const sy = src.y + src.height
       const tx = dst.x + dst.width / 2
       const ty = dst.y + dst.height
       const span = Math.abs(src.x - dst.x)
-      const curveDrop = src.layer === dst.layer ? 44 : Math.min(120, 48 + span * 0.14)
+      const curveDrop = Math.min(120, 48 + span * 0.14)
       const ctrlY = Math.max(sy, ty) + curveDrop
       path = `M ${sx} ${sy} C ${sx} ${ctrlY}, ${tx} ${ctrlY}, ${tx} ${ty}`
       labelX = (sx + tx) / 2

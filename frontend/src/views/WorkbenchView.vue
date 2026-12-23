@@ -61,10 +61,11 @@ const helpOpen = shallowRef(false)
 const copiedMark = shallowRef(false)
 const locatedNonterminal = shallowRef<string>('')
 
-// 可调整、可折叠面板布局状态
-const leftWidth = shallowRef(380)
+// 可调整、可折叠面板布局状态（根据屏幕高度给轨迹区更舒适的初始空间）
+const leftWidth = shallowRef(368)
 const leftCollapsed = shallowRef(false)
-const traceHeight = shallowRef(260)
+const initialTraceHeight = typeof window !== 'undefined' && window.innerHeight >= 960 ? 320 : 250
+const traceHeight = shallowRef(initialTraceHeight)
 const traceCollapsed = shallowRef(false)
 const resizingAxis = shallowRef<'left' | 'trace' | null>(null)
 
@@ -488,18 +489,66 @@ onUnmounted(() => {
             />
           </div>
 
-          <!-- 文法行级诊断提示条 -->
+          <!-- 文法行级诊断提示条（避免重复拼接行号前缀） -->
           <div
             v-if="analyzer.activeErrorLine.value"
             class="line-diag-bar"
             data-testid="editor-line-diagnostic"
           >
             <AlertCircle :size="13" />
-            <span>第 {{ analyzer.activeErrorLine.value }} 行：{{ analyzer.activeErrorLineMessage.value }}</span>
+            <span>
+              {{
+                analyzer.activeErrorLineMessage.value.startsWith('第 ')
+                  ? analyzer.activeErrorLineMessage.value
+                  : `第 ${analyzer.activeErrorLine.value} 行：${analyzer.activeErrorLineMessage.value}`
+              }}
+            </span>
           </div>
 
           <div v-if="analyzer.fileError.value" class="diagnostic-box is-error" data-testid="file-error">
             {{ analyzer.fileError.value }}
+          </div>
+        </div>
+
+        <!-- 紧凑文法符号索引（真实解析后的非终结符/终结符速查，点击非终结符高亮对应定义行） -->
+        <div
+          v-if="analyzer.matchedSnapshot.value?.response.grammar"
+          class="symbol-index"
+          data-testid="grammar-symbol-index"
+        >
+          <div class="symbol-index-row">
+            <span class="symbol-index-label">非终结符</span>
+            <div class="symbol-chips">
+              <button
+                v-for="nt in analyzer.matchedSnapshot.value.response.grammar.nonterminals"
+                :key="nt"
+                type="button"
+                class="sym-chip is-nt mono"
+                :class="{ 'is-start': nt === analyzer.matchedSnapshot.value.response.grammar.start }"
+                :title="nt === analyzer.matchedSnapshot.value.response.grammar.start ? '开始符号（点击定位）' : '点击在编辑器定位产生式'"
+                @click="handleLocateNonterminal(nt)"
+              >
+                {{ nt }}
+              </button>
+            </div>
+          </div>
+          <div class="symbol-index-row">
+            <span class="symbol-index-label">终结符</span>
+            <div class="symbol-chips">
+              <span
+                v-for="t in analyzer.matchedSnapshot.value.response.grammar.terminals"
+                :key="t"
+                class="sym-chip mono"
+              >
+                {{ t }}
+              </span>
+              <span
+                v-if="analyzer.matchedSnapshot.value.response.grammar.terminals.length === 0"
+                class="meta-text"
+              >
+                无终结符
+              </span>
+            </div>
           </div>
         </div>
 
@@ -1072,6 +1121,60 @@ onUnmounted(() => {
   background: var(--err-bg);
   color: var(--err-text);
   font-size: 12px;
+}
+
+.symbol-index {
+  padding: 9px 12px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.symbol-index-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.symbol-index-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  width: 48px;
+  flex-shrink: 0;
+}
+
+.symbol-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sym-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.sym-chip.is-nt {
+  color: var(--cfg-nt);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  cursor: pointer;
+}
+
+.sym-chip.is-nt.is-start {
+  font-weight: 700;
+  border-color: var(--accent);
 }
 
 .input-section {
