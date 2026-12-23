@@ -1,0 +1,81 @@
+package grammar
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestParseAndValidation(t *testing.T) {
+	g, err := Parse("E → E + T | T\nT -> id\n")
+	if err != nil {
+		t.Fatalf("unexpected parse error: %v", err)
+	}
+	if g.Start != "E" {
+		t.Fatalf("expected start E, got %q", g.Start)
+	}
+	if len(g.Nonterminals) != 2 || len(g.Terminals) != 2 || len(g.Productions) != 3 {
+		t.Fatalf("unexpected grammar: %+v", g)
+	}
+	if got := (Production{Left: "A", Right: nil}).String(); got != "A -> ε" {
+		t.Fatalf("unexpected epsilon string: %q", got)
+	}
+
+	invalid := []string{
+		"",
+		"   \n\t ",
+		"S",
+		"S ->",
+		"S -> a |",
+		"S -> a ε",
+		"S -> #",
+		"ε -> a",
+		"# -> a",
+		"A B -> a",
+		"A|B -> a",
+		"A -> B -> C",
+	}
+	for _, text := range invalid {
+		if _, err := Parse(text); err == nil {
+			t.Errorf("expected parse error for %q", text)
+		}
+	}
+}
+
+func TestTokens(t *testing.T) {
+	g, err := Parse("S -> a b | c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	toks, err := g.Tokens("ab")
+	if err != nil || len(toks) != 2 || toks[0] != "a" || toks[1] != "b" {
+		t.Fatalf("expected compact single-char tokens [a b], got %v, err=%v", toks, err)
+	}
+	toks, err = g.Tokens("")
+	if err != nil || len(toks) != 0 {
+		t.Fatalf("expected empty tokens, got %v, err=%v", toks, err)
+	}
+	if _, err := g.Tokens("bad"); err == nil {
+		t.Fatal("expected error for unknown terminal")
+	}
+}
+
+func TestValidateLimits(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("S -> ")
+	for i := 0; i < 5; i++ {
+		if i > 0 {
+			b.WriteString(" | ")
+		}
+		b.WriteString("t" + string(rune('a'+i)))
+	}
+	g, err := Parse(b.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.ValidateLimits(Limits{MaxProductions: 3, MaxNonterminals: 10, MaxTerminals: 10}); err == nil {
+		t.Fatal("expected limit error")
+	}
+	if err := g.ValidateLimits(DefaultLimits()); err != nil {
+		t.Fatalf("unexpected limit error: %v", err)
+	}
+}

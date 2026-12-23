@@ -1,0 +1,247 @@
+package grammar
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	// Epsilon 表示空产生式符号。
+	Epsilon = "ε"
+	// End 表示输入结束与栈底标记。
+	End = "#"
+)
+
+// Limits 定义文法与输入的规模保护上限。
+type Limits struct {
+	MaxProductions  int
+	MaxNonterminals int
+	MaxTerminals    int
+	MaxInputTokens  int
+}
+
+// DefaultLimits 返回默认规模限制。
+func DefaultLimits() Limits {
+	return Limits{
+		MaxProductions:  200,
+		MaxNonterminals: 100,
+		MaxTerminals:    150,
+		MaxInputTokens:  1000,
+	}
+}
+
+// Production 表示一条上下文无关文法产生式 Left -> Right。
+type Production struct {
+	Left  string   `json:"left"`
+	Right []string `json:"right"`
+}
+
+// String 返回产生式的可读表示，空右部以 ε 展示。
+func (p Production) String() string {
+	rhs := strings.Join(p.Right, " ")
+	if rhs == "" {
+		rhs = Epsilon
+	}
+	return p.Left + " -> " + rhs
+}
+
+// Grammar 表示解析后的上下文无关文法。
+type Grammar struct {
+	Start        string       `json:"start"`
+	Nonterminals []string     `json:"nonterminals"`
+	Terminals    []string     `json:"terminals"`
+	Productions  []Production `json:"productions"`
+}
+
+// Set 表示字符串集合，JSON 序列化为以元素为键、true 为值的对象。
+type Set map[string]bool
+
+// Add 向集合中添加元素，若为新增元素则返回 true。
+func (s Set) Add(x string) bool {
+	if s[x] {
+		return false
+	}
+	s[x] = true
+	return true
+}
+
+// Union 将 other 中的元素并入当前集合，若有新增元素则返回 true。
+func (s Set) Union(other Set) bool {
+	changed := false
+	for x := range other {
+		if s.Add(x) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+// Sorted 返回按字典序排列的集合元素切片。
+func (s Set) Sorted() []string {
+	out := make([]string, 0, len(s))
+	for x := range s {
+		out = append(out, x)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Contains 判断切片中是否包含指定字符串。
+func Contains(xs []string, x string) bool {
+	for _, y := range xs {
+		if y == x {
+			return true
+		}
+	}
+	return false
+}
+
+// Clone 复制字符串切片，保留非 nil 空切片语义。
+func Clone(xs []string) []string {
+	if len(xs) == 0 {
+		return []string{}
+	}
+	out := make([]string, len(xs))
+	copy(out, xs)
+	return out
+}
+
+// IsNT 判断符号是否为非终结符。
+func (g Grammar) IsNT(x string) bool {
+	return Contains(g.Nonterminals, x)
+}
+
+// ValidateLimits 检查文法规模是否在允许范围内。
+func (g Grammar) ValidateLimits(limits Limits) error {
+	if limits.MaxProductions > 0 && len(g.Productions) > limits.MaxProductions ||
+		limits.MaxNonterminals > 0 && len(g.Nonterminals) > limits.MaxNonterminals ||
+		limits.MaxTerminals > 0 && len(g.Terminals) > limits.MaxTerminals {
+		return fmt.Errorf(
+			"超出文法规模限制：%d 条产生式、%d 个非终结符、%d 个终结符",
+			limits.MaxProductions,
+			limits.MaxNonterminals,
+			limits.MaxTerminals,
+		)
+	}
+	return nil
+}
+
+// Parse 解析文本形式的上下文无关文法。
+func Parse(text string) (Grammar, error) {
+	g := Grammar{
+		Nonterminals: []string{},
+		Terminals:    []string{},
+		Productions:  []Production{},
+	}
+	seen := Set{}
+	for i, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		line = strings.ReplaceAll(line, "→", "->")
+		parts := strings.Split(line, "->")
+		if len(parts) != 2 {
+			return Grammar{}, fmt.Errorf("第 %d 行：需要一个 ->", i+1)
+		}
+		lhs := strings.TrimSpace(parts[0])
+		if len(strings.Fields(lhs)) != 1 || lhs == Epsilon || lhs == End || strings.Contains(lhs, "|") {
+			return Grammar{}, fmt.Errorf("第 %d 行：非法产生式左部", i+1)
+		}
+		if !Contains(g.Nonterminals, lhs) {
+			g.Nonterminals = append(g.Nonterminals, lhs)
+		}
+		if g.Start == "" {
+			g.Start = lhs
+		}
+		for _, alt := range strings.Split(parts[1], "|") {
+			syms := strings.Fields(alt)
+			if len(syms) == 0 {
+				return Grammar{}, fmt.Errorf("第 %d 行：空产生式请写 ε", i+1)
+			}
+			if len(syms) == 1 && syms[0] == Epsilon {
+				syms = []string{}
+			}
+			if Contains(syms, Epsilon) || Contains(syms, End) {
+				return Grammar{}, fmt.Errorf("第 %d 行：ε 必须单独出现，# 是保留符号", i+1)
+			}
+			key := lhs + " -> " + strings.Join(syms, " ")
+			if seen.Add(key) {
+				g.Productions = append(g.Productions, Production{Left: lhs, Right: syms})
+			}
+		}
+	}
+	if g.Start == "" {
+		return Grammar{}, fmt.Errorf("文法不能为空")
+	}
+	for _, p := range g.Productions {
+		for _, s := range p.Right {
+			if !g.IsNT(s) && !Contains(g.Terminals, s) {
+				g.Terminals = append(g.Terminals, s)
+			}
+		}
+	}
+	return g, nil
+}
+
+// Tokens 将待分析输入串切分为终结符序列。
+func (g Grammar) Tokens(input string) ([]string, error) {
+	input = strings.TrimSpace(input)
+	if input == "" || input == Epsilon {
+		return []string{}, nil
+	}
+	toks := strings.Fields(input)
+	if len(toks) == 1 && !Contains(g.Terminals, toks[0]) {
+		single := true
+		for _, t := range g.Terminals {
+			if utf8.RuneCountInString(t) != 1 {
+				single = false
+			}
+		}
+		if single {
+			toks = []string{}
+			for _, c := range input {
+				toks = append(toks, string(c))
+			}
+		}
+	}
+	for _, t := range toks {
+		if !Contains(g.Terminals, t) {
+			return nil, fmt.Errorf("未知终结符 %q（多字符 token 请用空格分隔）", t)
+		}
+	}
+	return toks, nil
+}
+
+// Step 表示语法分析过程中的单步快照。
+type Step struct {
+	Number int      `json:"number"`
+	Stack  []string `json:"stack"`
+	Input  []string `json:"input"`
+	Action string   `json:"action"`
+}
+
+// Trace 表示完整的语法分析执行轨迹。
+type Trace struct {
+	Accepted bool   `json:"accepted"`
+	Steps    []Step `json:"steps"`
+	Error    string `json:"error,omitempty"`
+}
+
+// Add 记录一步分析快照。
+func (t *Trace) Add(stack, input []string, action string) {
+	t.Steps = append(t.Steps, Step{
+		Number: len(t.Steps) + 1,
+		Stack:  Clone(stack),
+		Input:  Clone(input),
+		Action: action,
+	})
+}
+
+// Fail 记录拒绝原因并追加最终失败步骤。
+func (t *Trace) Fail(stack, input []string, reason string) {
+	t.Error = reason
+	t.Add(stack, input, "拒绝: "+reason)
+}
