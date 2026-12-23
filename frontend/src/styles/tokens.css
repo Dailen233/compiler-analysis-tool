@@ -57,6 +57,30 @@
   --radius-lg: 10px;
 }
 
+/* 课堂演示模式：适当放大基础字号、表格与代码密度，适配投影与答辩展示 */
+[data-presentation='true'] {
+  font-size: 14.5px;
+}
+
+[data-presentation='true'] .data-table {
+  font-size: 13.5px;
+}
+
+[data-presentation='true'] .data-table th,
+[data-presentation='true'] .data-table td {
+  padding: 8px 12px;
+}
+
+[data-presentation='true'] .cm-editor {
+  font-size: 14px !important;
+}
+
+[data-presentation='true'] .vis-slot,
+[data-presentation='true'] .vis-action-pill {
+  font-size: 13.5px;
+  padding: 3px 9px;
+}
+
 [data-theme='dark'] {
   --bg-canvas: #0f1116;
   --bg-surface: #151821;

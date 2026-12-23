@@ -49,11 +49,11 @@ const statusMeta = computed(() => {
   if (!props.trace) return null
   switch (props.trace.status) {
     case 'accepted':
-      return { label: '已接受 (accepted)', badgeClass: 'badge-ok', icon: CheckCircle2 }
+      return { label: '最终结论：已接受 (accepted)', badgeClass: 'badge-ok', icon: CheckCircle2 }
     case 'rejected':
-      return { label: '已拒绝 (rejected)', badgeClass: 'badge-err', icon: XCircle }
+      return { label: '最终结论：已拒绝 (rejected)', badgeClass: 'badge-err', icon: XCircle }
     default:
-      return { label: '无法判定 (inconclusive)', badgeClass: 'badge-warn', icon: AlertTriangle }
+      return { label: '最终结论：无法判定 (inconclusive)', badgeClass: 'badge-warn', icon: AlertTriangle }
   }
 })
 
@@ -114,7 +114,7 @@ watch(
           输入串词法错误
         </span>
         <span v-if="totalSteps > 0" class="step-counter mono" data-testid="playback-counter">
-          第 {{ currentIndex + 1 }} / {{ totalSteps }} 步
+          回放：第 {{ currentIndex + 1 }} / {{ totalSteps }} 步
         </span>
       </div>
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, shallowRef, useTemplateRef, watch } from 'vue'
 import { AlertTriangle, Maximize2, RotateCcw, ZoomIn, ZoomOut } from '@lucide/vue'
 import type { LR0Result, StepMeta } from '../types/api'
 import {
@@ -99,14 +99,34 @@ function resetView() {
   panY.value = 16
 }
 
+function zoomAtPoint(delta: number, anchorX?: number, anchorY?: number) {
+  const el = viewportRef.value
+  const oldScale = scale.value
+  const nextScale = Number(Math.min(2.2, Math.max(0.3, oldScale + delta)).toFixed(2))
+  if (nextScale === oldScale) return
+  if (el) {
+    const rect = el.getBoundingClientRect()
+    const cx = anchorX ?? rect.width / 2
+    const cy = anchorY ?? rect.height / 2
+    const ratio = nextScale / oldScale
+    panX.value = Math.round(cx - (cx - panX.value) * ratio)
+    panY.value = Math.round(cy - (cy - panY.value) * ratio)
+  }
+  scale.value = nextScale
+}
+
 function zoomBy(delta: number) {
-  scale.value = Number(Math.min(2.2, Math.max(0.3, scale.value + delta)).toFixed(2))
+  zoomAtPoint(delta)
 }
 
 function onWheel(event: WheelEvent) {
   event.preventDefault()
-  const delta = event.deltaY < 0 ? 0.1 : -0.1
-  zoomBy(delta)
+  const el = viewportRef.value
+  const rect = el?.getBoundingClientRect()
+  const localX = rect ? event.clientX - rect.left : undefined
+  const localY = rect ? event.clientY - rect.top : undefined
+  const delta = event.deltaY < 0 ? 0.12 : -0.12
+  zoomAtPoint(delta, localX, localY)
 }
 
 function onPointerDown(event: PointerEvent) {
@@ -155,8 +175,23 @@ watch(
   },
 )
 
+let resizeObserver: ResizeObserver | null = null
+
 onMounted(() => {
   requestAnimationFrame(() => fitView())
+  if (typeof ResizeObserver !== 'undefined' && viewportRef.value) {
+    resizeObserver = new ResizeObserver(() => {
+      if (!isPanning.value) {
+        fitView()
+      }
+    })
+    resizeObserver.observe(viewportRef.value)
+  }
+})
+
+onUnmounted(() => {
+  resizeObserver?.disconnect()
+  resizeObserver = null
 })
 </script>
 
@@ -167,6 +202,7 @@ onMounted(() => {
         <span class="meta-pill mono">{{ result.states.length }} 状态 · {{ result.transitions.length }} 转换边</span>
         <span class="legend-item"><i class="dot dot-init" />初始 I0</span>
         <span class="legend-item"><i class="dot dot-acc" />接受态</span>
+        <span class="legend-item"><i class="dot dot-next" />目标态</span>
         <span class="legend-item"><i class="dot dot-warn" />冲突态</span>
         <span class="legend-item"><i class="line-sample solid" />终结符</span>
         <span class="legend-item"><i class="line-sample dashed" />GOTO</span>
@@ -347,7 +383,17 @@ onMounted(() => {
             />
             <text x="10" y="16" class="node-title">I{{ node.id }}</text>
             <text :x="node.width - 10" y="16" text-anchor="end" class="node-badge">
-              {{ node.isAccept ? 'ACC' : node.hasConflict ? '冲突' : `${node.itemCount}项` }}
+              {{
+                activeMeta?.state === node.id
+                  ? '当前'
+                  : activeMeta?.nextState === node.id && activeMeta?.state !== node.id
+                    ? '→目标'
+                    : node.isAccept
+                      ? 'ACC'
+                      : node.hasConflict
+                        ? '冲突'
+                        : `${node.itemCount}项`
+              }}
             </text>
             <text
               v-for="(line, idx) in node.previewLines"
@@ -433,6 +479,10 @@ onMounted(() => {
 
 .dot-acc {
   background: var(--ok-text);
+}
+
+.dot-next {
+  background: var(--shift-text);
 }
 
 .dot-warn {
@@ -608,8 +658,16 @@ onMounted(() => {
 }
 
 .node-group.is-next .node-box {
-  stroke: var(--ok-text);
-  stroke-width: 2;
+  stroke: var(--shift-text);
+  stroke-width: 2.2;
+}
+
+.node-group.is-next .node-badge {
+  fill: var(--shift-text);
+}
+
+.node-group.is-active .node-badge {
+  fill: var(--accent);
 }
 
 .node-divider {

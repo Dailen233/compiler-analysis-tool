@@ -9,10 +9,12 @@ import {
   Copy,
   Download,
   FolderOpen,
+  Minimize2,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
+  Presentation,
   RefreshCw,
   Sun,
   Trash2,
@@ -50,7 +52,27 @@ const METHODS: ReadonlyArray<{ id: AnalysisMethod; label: string }> = [
 const LEFT_WIDTH_MIN = 290
 const LEFT_WIDTH_MAX = 560
 const TRACE_HEIGHT_MIN = 160
-const TRACE_HEIGHT_MAX = 460
+const TRACE_HEIGHT_MAX = 560
+const LAYOUT_STORAGE_KEY = 'compiler-workbench-layout-v1'
+
+function loadSavedLayout(): { leftWidth?: number; traceHeight?: number; customTrace?: boolean } {
+  try {
+    const raw = window.localStorage.getItem(LAYOUT_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as { leftWidth?: number; traceHeight?: number; customTrace?: boolean }
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveLayout(data: { leftWidth: number; traceHeight: number; customTrace: boolean }) {
+  try {
+    window.localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(data))
+  } catch {
+    // ignore storage quota/privacy restrictions
+  }
+}
 
 const { theme, toggleTheme } = useTheme()
 const analyzer = useAnalyzer()
@@ -58,14 +80,26 @@ const analyzer = useAnalyzer()
 const editorRef = useTemplateRef<InstanceType<typeof GrammarEditor>>('editor')
 const fileInputRef = useTemplateRef<HTMLInputElement>('fileInput')
 const helpOpen = shallowRef(false)
+const presentationMode = shallowRef(false)
 const copiedMark = shallowRef(false)
+const copyFeedback = shallowRef<{ ok: boolean; text: string } | null>(null)
 const locatedNonterminal = shallowRef<string>('')
 
-// 可调整、可折叠面板布局状态（根据屏幕高度给轨迹区更舒适的初始空间）
-const leftWidth = shallowRef(368)
+// 可调整、可折叠面板布局状态（持久化用户拖动偏好，并在未手动调整时按算法自适应分配空间）
+const savedLayout = loadSavedLayout()
+const leftWidth = shallowRef(
+  typeof savedLayout.leftWidth === 'number'
+    ? Math.min(LEFT_WIDTH_MAX, Math.max(LEFT_WIDTH_MIN, savedLayout.leftWidth))
+    : 368,
+)
 const leftCollapsed = shallowRef(false)
 const initialTraceHeight = typeof window !== 'undefined' && window.innerHeight >= 960 ? 320 : 250
-const traceHeight = shallowRef(initialTraceHeight)
+const traceHeight = shallowRef(
+  typeof savedLayout.traceHeight === 'number'
+    ? Math.min(TRACE_HEIGHT_MAX, Math.max(TRACE_HEIGHT_MIN, savedLayout.traceHeight))
+    : initialTraceHeight,
+)
+const hasCustomTraceHeight = shallowRef(Boolean(savedLayout.customTrace))
 const traceCollapsed = shallowRef(false)
 const resizingAxis = shallowRef<'left' | 'trace' | null>(null)
 
@@ -121,6 +155,21 @@ const transformResult = computed(() => {
 
 const showTracePane = computed(() => !analyzer.isTransformMethod.value)
 
+/**
+ * 自适应空间分配（B6 4.1）：
+ * LL(1) / 算符优先表通常紧凑，若用户未手动固定轨迹高度且存在正常结果，
+ * 上半区按内容自适应高度（上限 54%），将富余空间交给分析轨迹与栈演示。
+ */
+const useAdaptiveCompactTop = computed(
+  () =>
+    showTracePane.value &&
+    !traceCollapsed.value &&
+    !hasCustomTraceHeight.value &&
+    !analyzer.visibleErrorState.value &&
+    (analyzer.method.value === 'll1' || analyzer.method.value === 'operator') &&
+    Boolean(analyzer.matchedSnapshot.value?.response.grammar),
+)
+
 const validExamples = GRAMMAR_EXAMPLES.filter((x) => x.category === '合法示例')
 const conflictExamples = GRAMMAR_EXAMPLES.filter((x) => x.category === '冲突与非法')
 const transformExamples = GRAMMAR_EXAMPLES.filter((x) => x.category === '文法变换')
@@ -161,17 +210,52 @@ function handleLocateNonterminal(nt: string) {
   }
 }
 
+let copyTimer: ReturnType<typeof setTimeout> | null = null
+
+function showCopyFeedback(ok: boolean, text: string) {
+  copyFeedback.value = { ok, text }
+  if (copyTimer) clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => {
+    copyFeedback.value = null
+    copiedMark.value = false
+  }, 3000)
+}
+
 async function copyMarkdownResult() {
   const snap = analyzer.matchedSnapshot.value
   if (!snap || analyzer.isResultStale.value) return
+  if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+    showCopyFeedback(false, '复制失败：当前环境不支持剪贴板 API，请使用导出 JSON')
+    return
+  }
   try {
     await navigator.clipboard.writeText(buildMarkdownReport(snap))
     copiedMark.value = true
-    setTimeout(() => {
-      copiedMark.value = false
-    }, 1800)
+    showCopyFeedback(true, '已复制 Markdown 报告到剪贴板')
   } catch {
-    // fallback ignored in restricted clipboard environments
+    copiedMark.value = false
+    showCopyFeedback(false, '复制失败：浏览器拒绝剪贴板访问，请使用导出 JSON')
+  }
+}
+
+async function togglePresentationMode() {
+  const next = !presentationMode.value
+  presentationMode.value = next
+  document.documentElement.setAttribute('data-presentation', next ? 'true' : 'false')
+  try {
+    if (next && document.documentElement.requestFullscreen && !document.fullscreenElement) {
+      await document.documentElement.requestFullscreen()
+    } else if (!next && document.fullscreenElement && document.exitFullscreen) {
+      await document.exitFullscreen()
+    }
+  } catch {
+    // 浏览器策略或无头环境拒绝全屏时，仍保留演示模式放大排版
+  }
+}
+
+function onFullscreenChange() {
+  if (!document.fullscreenElement && presentationMode.value) {
+    // 若用户按 Esc 退出原生全屏，保留手动开关可控，不强制干扰非全屏演示
   }
 }
 
@@ -213,31 +297,52 @@ function onResizeMove(event: PointerEvent) {
   } else if (resizingAxis.value === 'trace') {
     const next = dragStartSize - (event.clientY - dragStartPos)
     traceHeight.value = Math.min(TRACE_HEIGHT_MAX, Math.max(TRACE_HEIGHT_MIN, Math.round(next)))
+    hasCustomTraceHeight.value = true
   }
 }
 
 function stopResize() {
+  if (resizingAxis.value !== null) {
+    saveLayout({
+      leftWidth: leftWidth.value,
+      traceHeight: traceHeight.value,
+      customTrace: hasCustomTraceHeight.value,
+    })
+  }
   resizingAxis.value = null
   window.removeEventListener('pointermove', onResizeMove)
   window.removeEventListener('pointerup', stopResize)
 }
 
-// 全局回放快捷键（仅在焦点不在编辑器或输入框时响应 ← / → / Space）
+// 全局回放快捷键：严格不劫持按钮、链接、原生表单控件、CodeMirror 与已打开的弹窗
 function onGlobalKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    if (helpOpen.value) {
+      helpOpen.value = false
+      return
+    }
+    if (presentationMode.value) {
+      void togglePresentationMode()
+      return
+    }
+  }
+
+  if (helpOpen.value) return
+
   if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
     event.preventDefault()
     void analyzer.runAnalysis()
     return
   }
-  const target = event.target as HTMLElement | null
-  const isEditing =
-    target?.tagName === 'INPUT' ||
-    target?.tagName === 'TEXTAREA' ||
-    target?.tagName === 'SELECT' ||
-    target?.isContentEditable ||
-    Boolean(target?.closest('.cm-editor'))
 
-  if (isEditing || playbackDisabled.value || !playback.hasSteps.value || !showTracePane.value) {
+  const target = event.target as HTMLElement | null
+  const interactiveTags = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'])
+  const isInteractiveTarget =
+    (target !== null && interactiveTags.has(target.tagName)) ||
+    Boolean(target?.isContentEditable) ||
+    Boolean(target?.closest('.cm-editor, [role="dialog"], [role="button"], [role="tab"], [role="slider"]'))
+
+  if (isInteractiveTarget || playbackDisabled.value || !playback.hasSteps.value || !showTracePane.value) {
     return
   }
   if (event.key === 'ArrowRight') {
@@ -261,6 +366,7 @@ watch(
 
 onMounted(async () => {
   window.addEventListener('keydown', onGlobalKeydown)
+  document.addEventListener('fullscreenchange', onFullscreenChange)
   await analyzer.refreshHealth()
   if (analyzer.backendStatus.value === 'online') {
     await analyzer.runAnalysis()
@@ -269,7 +375,10 @@ onMounted(async () => {
 
 onUnmounted(() => {
   stopResize()
+  if (copyTimer) clearTimeout(copyTimer)
+  document.documentElement.removeAttribute('data-presentation')
   window.removeEventListener('keydown', onGlobalKeydown)
+  document.removeEventListener('fullscreenchange', onFullscreenChange)
 })
 </script>
 
@@ -345,6 +454,18 @@ onUnmounted(() => {
                   : '检测中'
             }}
           </span>
+        </button>
+
+        <button
+          type="button"
+          :class="['present-btn', { 'is-active': presentationMode }]"
+          :title="presentationMode ? '退出演示模式 (Esc)' : '切换课堂演示模式（大字号投影优化）'"
+          data-testid="presentation-toggle"
+          @click="togglePresentationMode"
+        >
+          <Minimize2 v-if="presentationMode" :size="13" />
+          <Presentation v-else :size="13" />
+          <span>{{ presentationMode ? '退出演示' : '演示模式' }}</span>
         </button>
 
         <button
@@ -510,9 +631,9 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- 紧凑文法符号索引（真实解析后的非终结符/终结符速查，点击非终结符高亮对应定义行） -->
+        <!-- 紧凑文法符号索引（仅当与当前编辑器文法一致时显示，避免编辑后残留旧符号） -->
         <div
-          v-if="analyzer.matchedSnapshot.value?.response.grammar"
+          v-if="analyzer.consistentGrammar.value"
           class="symbol-index"
           data-testid="grammar-symbol-index"
         >
@@ -520,12 +641,12 @@ onUnmounted(() => {
             <span class="symbol-index-label">非终结符</span>
             <div class="symbol-chips">
               <button
-                v-for="nt in analyzer.matchedSnapshot.value.response.grammar.nonterminals"
+                v-for="nt in analyzer.consistentGrammar.value.nonterminals"
                 :key="nt"
                 type="button"
                 class="sym-chip is-nt mono"
-                :class="{ 'is-start': nt === analyzer.matchedSnapshot.value.response.grammar.start }"
-                :title="nt === analyzer.matchedSnapshot.value.response.grammar.start ? '开始符号（点击定位）' : '点击在编辑器定位产生式'"
+                :class="{ 'is-start': nt === analyzer.consistentGrammar.value.start }"
+                :title="nt === analyzer.consistentGrammar.value.start ? '开始符号（点击定位）' : '点击在编辑器定位产生式'"
                 @click="handleLocateNonterminal(nt)"
               >
                 {{ nt }}
@@ -536,14 +657,14 @@ onUnmounted(() => {
             <span class="symbol-index-label">终结符</span>
             <div class="symbol-chips">
               <span
-                v-for="t in analyzer.matchedSnapshot.value.response.grammar.terminals"
+                v-for="t in analyzer.consistentGrammar.value.terminals"
                 :key="t"
                 class="sym-chip mono"
               >
                 {{ t }}
               </span>
               <span
-                v-if="analyzer.matchedSnapshot.value.response.grammar.terminals.length === 0"
+                v-if="analyzer.consistentGrammar.value.terminals.length === 0"
                 class="meta-text"
               >
                 无终结符
@@ -622,31 +743,38 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <!-- 上半区：分析结果主区（独立滚动，通过子 Tab 快速切换核心表/自动机/集合） -->
-        <section class="analysis-pane" :class="{ 'is-stale-surface': analyzer.isResultStale.value && analyzer.matchedSnapshot.value }" aria-label="核心分析结果">
+        <!-- 上半区：分析结果主区（短表自适应高度，将富余空间释放给轨迹演示） -->
+        <section
+          class="analysis-pane"
+          :class="{
+            'is-stale-surface': analyzer.isResultStale.value && analyzer.matchedSnapshot.value,
+            'is-compact-adaptive': useAdaptiveCompactTop,
+          }"
+          aria-label="核心分析结果"
+        >
           <div class="analysis-body">
-            <!-- 结构化错误诊断卡片（精准区分后端不可用、网络失败、内部错误、非法文法） -->
+            <!-- 结构化错误诊断卡片（仅展示仍与当前交互一致的可见错误） -->
             <div
-              v-if="analyzer.errorState.value"
+              v-if="analyzer.visibleErrorState.value"
               class="diagnostic-box is-error error-card"
-              :data-error-category="analyzer.errorState.value.category"
+              :data-error-category="analyzer.visibleErrorState.value.category"
               data-testid="request-error"
             >
               <div class="err-head">
                 <AlertCircle :size="16" />
-                <strong>{{ analyzer.errorState.value.title }}</strong>
-                <span v-if="analyzer.errorState.value.status > 0" class="err-code mono">
-                  HTTP {{ analyzer.errorState.value.status }}
+                <strong>{{ analyzer.visibleErrorState.value.title }}</strong>
+                <span v-if="analyzer.visibleErrorState.value.status > 0" class="err-code mono">
+                  HTTP {{ analyzer.visibleErrorState.value.status }}
                 </span>
               </div>
-              <p class="err-msg">{{ analyzer.errorState.value.message }}</p>
-              <p class="err-hint">{{ analyzer.errorState.value.recoveryHint }}</p>
+              <p class="err-msg">{{ analyzer.visibleErrorState.value.message }}</p>
+              <p class="err-hint">{{ analyzer.visibleErrorState.value.recoveryHint }}</p>
               <div class="err-actions">
                 <button
                   v-if="
-                    analyzer.errorState.value.category === 'backend_offline' ||
-                    analyzer.errorState.value.category === 'network_error' ||
-                    analyzer.errorState.value.category === 'server_error'
+                    analyzer.visibleErrorState.value.category === 'backend_offline' ||
+                    analyzer.visibleErrorState.value.category === 'network_error' ||
+                    analyzer.visibleErrorState.value.category === 'server_error'
                   "
                   type="button"
                   class="retry-btn"
@@ -656,7 +784,7 @@ onUnmounted(() => {
                   重新连接并分析
                 </button>
                 <button
-                  v-if="analyzer.errorState.value.category === 'invalid_grammar'"
+                  v-if="analyzer.visibleErrorState.value.category === 'invalid_grammar'"
                   type="button"
                   class="retry-btn"
                   @click="helpOpen = true"
@@ -729,7 +857,12 @@ onUnmounted(() => {
 
           <div
             class="trace-pane-wrap"
-            :style="{ height: traceCollapsed ? '38px' : traceHeight + 'px' }"
+            :class="{ 'is-flex-grow': useAdaptiveCompactTop }"
+            :style="
+              useAdaptiveCompactTop
+                ? undefined
+                : { height: traceCollapsed ? '38px' : traceHeight + 'px' }
+            "
           >
             <TracePanel
               :trace="activeTrace"
@@ -760,7 +893,14 @@ onUnmounted(() => {
     <!-- 底部精简状态与快捷键提示条（Raycast 风格） -->
     <footer class="statusbar">
       <div class="status-left mono">
-        <template v-if="analyzer.matchedSnapshot.value?.response.grammar">
+        <span
+          v-if="copyFeedback"
+          :class="['copy-toast', copyFeedback.ok ? 'is-ok' : 'is-err']"
+          data-testid="copy-feedback"
+        >
+          {{ copyFeedback.text }}
+        </span>
+        <template v-else-if="analyzer.matchedSnapshot.value?.response.grammar">
           <span>开始符号 {{ analyzer.matchedSnapshot.value.response.grammar.start }}</span>
           <span class="sep">·</span>
           <span>{{ analyzer.matchedSnapshot.value.response.grammar.nonterminals.length }} 非终结符</span>
@@ -904,6 +1044,33 @@ onUnmounted(() => {
   color: var(--err-text);
   background: var(--err-bg);
   border-color: var(--err-border);
+}
+
+.present-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.present-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.present-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
 }
 
 .icon-btn {
@@ -1294,6 +1461,11 @@ onUnmounted(() => {
   transition: opacity 150ms ease;
 }
 
+.analysis-pane.is-compact-adaptive {
+  flex: 0 1 auto;
+  max-height: 54%;
+}
+
 .analysis-pane.is-stale-surface {
   opacity: 0.72;
 }
@@ -1311,6 +1483,21 @@ onUnmounted(() => {
   flex-shrink: 0;
   min-height: 38px;
   min-width: 0;
+}
+
+.trace-pane-wrap.is-flex-grow {
+  flex: 1 1 auto;
+  min-height: 220px;
+}
+
+.copy-toast.is-ok {
+  color: var(--ok-text);
+  font-weight: 500;
+}
+
+.copy-toast.is-err {
+  color: var(--err-text);
+  font-weight: 600;
 }
 
 .error-card {
