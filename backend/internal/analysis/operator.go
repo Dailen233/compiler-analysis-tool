@@ -158,39 +158,59 @@ func unitClosure(g grammar.Grammar, s grammar.Set) {
 
 // ParseOperator 使用算符优先关系表对输入终结符串执行归约分析。
 func ParseOperator(g grammar.Grammar, r OperatorResult, tokens []string) grammar.Trace {
+	return parseOperatorWithLimits(g, r, tokens, grammar.DefaultTraceLimits())
+}
+
+func parseOperatorWithLimits(g grammar.Grammar, r OperatorResult, tokens []string, limits grammar.TraceLimits) grammar.Trace {
 	tr := grammar.Trace{Steps: []grammar.Step{}}
 	stack := []opSymbol{{terminal: grammar.End}}
 	input := append(grammar.Clone(tokens), grammar.End)
-	fail := func(msg string) grammar.Trace {
-		tr.Fail(opStack(stack), input, msg)
+	reject := func(msg string) grammar.Trace {
+		tr.Reject(opStack(stack), input, msg)
+		return tr
+	}
+	inconclusive := func(msg string) grammar.Trace {
+		tr.Inconclusive(opStack(stack), input, msg)
 		return tr
 	}
 	if !r.Valid {
-		return fail("文法不满足算符优先条件")
+		if len(r.Errors) > 0 {
+			return inconclusive("文法不是合法算符文法，无法进行算符优先分析")
+		}
+		if len(r.Conflicts) > 0 {
+			return inconclusive("算符优先关系表存在冲突，无法进行确定性分析")
+		}
+		return inconclusive("文法不满足算符优先条件")
 	}
-	for step := 0; step < maxParseSteps; step++ {
+	for step := 0; step < limits.MaxSteps; step++ {
+		snap := opStack(stack)
+		if !tr.CheckLimits(snap, input, limits) {
+			return tr
+		}
 		j := previousTerminal(stack, len(stack)-1)
 		if j < 0 {
-			return fail("分析栈没有终结符")
+			return inconclusive("分析栈缺少终结符标记")
 		}
 		a, b := stack[j].terminal, input[0]
 		if a == grammar.End && b == grammar.End {
 			if len(stack) == 2 && stack[1].nts != nil && stack[1].nts[g.Start] {
-				tr.Add(opStack(stack), input, "接受")
-				tr.Accepted = true
+				tr.Accept(snap, input, "接受")
 				return tr
 			}
-			return fail("未归约至开始符号")
+			return reject("未归约至开始符号")
 		}
 		rel := r.Table[a][b]
-		if len(rel) != 1 {
-			return fail(fmt.Sprintf("%s 与 %s 没有唯一优先关系", a, b))
+		if len(rel) == 0 {
+			return reject(fmt.Sprintf("%s 与 %s 之间无优先关系", a, b))
+		}
+		if len(rel) > 1 {
+			return inconclusive(fmt.Sprintf("%s 与 %s 存在多优先关系冲突", a, b))
 		}
 		if rel[0] == "<" || rel[0] == "=" {
 			if b == grammar.End {
-				return fail("不能移进结束标记")
+				return reject("不能移进结束标记")
 			}
-			tr.Add(opStack(stack), input, "移进 "+b+" ("+rel[0]+")")
+			tr.Add(snap, input, "移进 "+b+" ("+rel[0]+")")
 			stack = append(stack, opSymbol{terminal: b})
 			input = input[1:]
 			continue
@@ -200,18 +220,21 @@ func ParseOperator(g grammar.Grammar, r OperatorResult, tokens []string) grammar
 		for {
 			left := previousTerminal(stack, right-1)
 			if left < 0 {
-				return fail("未找到句柄左边界")
+				return reject("未找到句柄左边界")
 			}
 			boundary := r.Table[stack[left].terminal][stack[right].terminal]
-			if len(boundary) != 1 {
-				return fail("句柄内部优先关系缺失或冲突")
+			if len(boundary) == 0 {
+				return reject("句柄内部优先关系缺失")
+			}
+			if len(boundary) > 1 {
+				return inconclusive("句柄内部优先关系存在冲突")
 			}
 			if boundary[0] == "<" {
 				j = left + 1
 				break
 			}
 			if boundary[0] != "=" {
-				return fail("非法句柄边界")
+				return reject("非法句柄边界")
 			}
 			right = left
 		}
@@ -241,11 +264,11 @@ func ParseOperator(g grammar.Grammar, r OperatorResult, tokens []string) grammar
 			}
 		}
 		if len(candidates) == 0 {
-			return fail("句柄无法匹配产生式")
+			return reject("句柄无法匹配产生式")
 		}
 		unitClosure(g, candidates)
-		tr.Add(opStack(stack), input, "归约至 {"+strings.Join(candidates.Sorted(), ",")+"}")
+		tr.Add(snap, input, "归约至 {"+strings.Join(candidates.Sorted(), ",")+"}")
 		stack = append(stack[:j], opSymbol{nts: candidates})
 	}
-	return fail("分析达到步数上限")
+	return inconclusive(fmt.Sprintf("分析达到步数上限 %d", limits.MaxSteps))
 }

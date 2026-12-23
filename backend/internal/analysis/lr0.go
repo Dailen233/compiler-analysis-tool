@@ -175,62 +175,84 @@ func LR0(g grammar.Grammar) LR0Result {
 
 // ParseLR0 使用 LR(0) 分析表对输入终结符串执行移进-归约分析。
 func ParseLR0(r LR0Result, tokens []string) grammar.Trace {
+	return parseLR0WithLimits(r, tokens, grammar.DefaultTraceLimits())
+}
+
+func parseLR0WithLimits(r LR0Result, tokens []string, limits grammar.TraceLimits) grammar.Trace {
 	tr := grammar.Trace{Steps: []grammar.Step{}}
 	states := []int{0}
 	syms := []string{}
 	input := append(grammar.Clone(tokens), grammar.End)
 	snapshot := func() []string {
-		out := []string{strconv.Itoa(states[0])}
+		out := make([]string, 0, 1+len(syms)*2)
+		out = append(out, strconv.Itoa(states[0]))
 		for i, s := range syms {
 			out = append(out, s, strconv.Itoa(states[i+1]))
 		}
 		return out
 	}
-	fail := func(s string) grammar.Trace {
-		tr.Fail(snapshot(), input, s)
+	reject := func(s string) grammar.Trace {
+		tr.Reject(snapshot(), input, s)
+		return tr
+	}
+	inconclusive := func(s string) grammar.Trace {
+		tr.Inconclusive(snapshot(), input, s)
 		return tr
 	}
 	if !r.Valid {
-		return fail("LR(0) 分析表存在冲突或未生成完整")
+		if r.Error != "" {
+			return inconclusive("LR(0) 自动机构建未完成: " + r.Error)
+		}
+		return inconclusive("LR(0) 分析表存在冲突，无法进行确定性分析")
 	}
-	for step := 0; step < maxParseSteps; step++ {
-		cell := r.Action[states[len(states)-1]][input[0]]
-		if len(cell) != 1 {
-			return fail("ACTION 无唯一动作")
+	for step := 0; step < limits.MaxSteps; step++ {
+		snap := snapshot()
+		if !tr.CheckLimits(snap, input, limits) {
+			return tr
+		}
+		state := states[len(states)-1]
+		cell := r.Action[state][input[0]]
+		if len(cell) == 0 {
+			return reject(fmt.Sprintf("ACTION[%d,%s] 无可用动作", state, input[0]))
+		}
+		if len(cell) > 1 {
+			return inconclusive(fmt.Sprintf("ACTION[%d,%s] 存在多动作冲突", state, input[0]))
 		}
 		act := cell[0]
 		if act == "acc" {
-			tr.Add(snapshot(), input, "接受")
-			tr.Accepted = true
+			tr.Accept(snap, input, "接受")
 			return tr
 		}
 		n, err := strconv.Atoi(act[1:])
 		if err != nil {
-			return fail("动作格式非法")
+			return inconclusive("动作格式非法: " + act)
 		}
 		if act[0] == 's' {
-			tr.Add(snapshot(), input, "移进 "+act)
+			tr.Add(snap, input, "移进 "+act)
 			syms = append(syms, input[0])
 			states = append(states, n)
 			input = input[1:]
 		} else if act[0] == 'r' {
+			if n < 0 || n >= len(r.Augmented) {
+				return inconclusive("归约产生式编号越界")
+			}
 			p := r.Augmented[n]
 			k := len(p.Right)
 			if k > len(syms) {
-				return fail("归约长度超出栈")
+				return inconclusive("归约长度超出栈")
 			}
-			tr.Add(snapshot(), input, "归约 "+p.String())
+			tr.Add(snap, input, "归约 "+p.String())
 			syms = syms[:len(syms)-k]
 			states = states[:len(states)-k]
 			next, ok := r.Goto[states[len(states)-1]][p.Left]
 			if !ok {
-				return fail("GOTO 缺失")
+				return inconclusive("GOTO 缺失")
 			}
 			syms = append(syms, p.Left)
 			states = append(states, next)
 		} else {
-			return fail("未知动作")
+			return inconclusive("未知动作: " + act)
 		}
 	}
-	return fail("分析达到步数上限")
+	return inconclusive(fmt.Sprintf("分析达到步数上限 %d", limits.MaxSteps))
 }

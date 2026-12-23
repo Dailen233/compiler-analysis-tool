@@ -118,8 +118,10 @@ func TestAuditLeftRecursionSelfLoop(t *testing.T) {
 	}
 }
 
-// TestAuditLeftRecursionExpansionExplosion 审计缺陷 DEF-03：
-// 链式非终结符替换缺乏产生式数量上限保护，导致 2^N 级别组合爆炸。
+// TestAuditLeftRecursionExpansionExplosion 审计缺陷 DEF-03（B2-1 调整说明）：
+// B1 原用例为无左递归的 14 层链式文法（原始证据保留在 private/evidence/audit_before_fix.log）。
+// B2-1 优化后，无左递归文法直接短路返回；此处在底部增加 A13 -> A0 z | w 构成真实间接左递归回路，
+// 验证真正存在左递归且触发展开上限时仍能及时中止并报错。
 func TestAuditLeftRecursionExpansionExplosion(t *testing.T) {
 	var b strings.Builder
 	const depth = 14
@@ -127,7 +129,7 @@ func TestAuditLeftRecursionExpansionExplosion(t *testing.T) {
 		if i < depth-1 {
 			fmt.Fprintf(&b, "A%d -> A%d x%d | A%d y%d\n", i, i+1, i, i+1, i)
 		} else {
-			fmt.Fprintf(&b, "A%d -> z\n", i)
+			fmt.Fprintf(&b, "A%d -> A0 z | w\n", i)
 		}
 	}
 	// 反向排列触发 ordered substitution 逐层展开：A13 先，A0 最后
@@ -136,9 +138,12 @@ func TestAuditLeftRecursionExpansionExplosion(t *testing.T) {
 		lines[i], lines[j] = lines[j], lines[i]
 	}
 	g := mustGrammar(t, strings.Join(lines, "\n"))
+	if lr := LeftRecursive(g); len(lr) != depth {
+		t.Fatalf("expected all %d nonterminals to be left-recursive, got %d", depth, len(lr))
+	}
 	res := EliminateLeftRecursion(g)
 	if res.Error == "" {
-		t.Fatalf("DEF-03: expected expansion limit error for exponential blowup, but succeeded with %d productions", len(res.Grammar.Productions))
+		t.Fatalf("DEF-03: expected expansion limit error for left-recursive exponential blowup, but succeeded with %d productions", len(res.Grammar.Productions))
 	}
 }
 
@@ -242,19 +247,21 @@ S' -> a
 	}
 }
 
-// TestAuditLR0CyclicUnitReductionStepLimit 审计环状单元产生式在 LR(0) 中触发步数上限保护。
-func TestAuditLR0CyclicUnitReductionStepLimit(t *testing.T) {
+// TestAuditLR0CyclicUnitReductionConflict 审计环状单元产生式在 LR(0) 中触发归约/归约冲突并安全拒绝确定性分析。
+// 注：B1 中该测试曾尝试测试步数上限并被 SKIP；B2-4 确认该文法在构表期必然产生 ACTION[3,*] 的 r1/r3 归约冲突，
+// 故此处直接断言冲突拒绝与 inconclusive 状态，步数/栈/轨迹上限另见 b2_audit_test.go 中的可控上限测试。
+func TestAuditLR0CyclicUnitReductionConflict(t *testing.T) {
 	g := mustGrammar(t, `
 S -> A
 A -> B
 B -> A | a
 `)
 	r := LR0(g)
-	if !r.Valid {
-		t.Skipf("grammar already rejected by LR(0) conflict: %v", r.Conflicts)
+	if r.Valid || len(r.Conflicts) == 0 {
+		t.Fatalf("expected cyclic unit grammar to have LR(0) reduce/reduce conflicts, got valid=%v conflicts=%v", r.Valid, r.Conflicts)
 	}
 	tr := ParseLR0(r, mustTokens(t, g, "a"))
-	if tr.Accepted || tr.Error == "" {
-		t.Fatalf("expected cyclic reduction to terminate with step limit error, got accepted=%v err=%q", tr.Accepted, tr.Error)
+	if tr.Status != grammar.TraceInconclusive || tr.Accepted {
+		t.Fatalf("expected inconclusive trace for conflicted LR(0) table, got status=%q accepted=%v err=%q", tr.Status, tr.Accepted, tr.Error)
 	}
 }

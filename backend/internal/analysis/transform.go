@@ -10,6 +10,8 @@ import (
 const (
 	maxFactorSteps         = 500
 	maxExpandedProductions = 2000
+	maxExpandedSymbols     = 20000
+	maxExpandedRightLength = 256
 )
 
 // TransformResult 保存文法改写（左递归消除 / 左公因子提取）的结果与步骤。
@@ -69,6 +71,16 @@ func showRules(a string, rs [][]string) string {
 	return a + " -> " + strings.Join(out, " | ")
 }
 
+func countRuleStats(rules map[string][][]string) (prods int, symbols int) {
+	for _, rs := range rules {
+		prods += len(rs)
+		for _, rhs := range rs {
+			symbols += len(rhs)
+		}
+	}
+	return prods, symbols
+}
+
 // LeftRecursive 使用首符号可达性（包含可空前缀）检测存在左递归的非终结符。
 func LeftRecursive(g grammar.Grammar) []string {
 	first := map[string]grammar.Set{}
@@ -125,40 +137,76 @@ func findLeftRecursive(g grammar.Grammar, first map[string]grammar.Set) []string
 }
 
 // EliminateLeftRecursion 执行标准有序替换以消除直接和可处理的间接左递归。
+// 若文法本身不存在左递归，则直接返回原始文法并给出明确提示，避免无意义的展开。
 func EliminateLeftRecursion(g grammar.Grammar) TransformResult {
+	lr := LeftRecursive(g)
 	r := TransformResult{
 		Grammar:       g,
 		Steps:         []string{},
-		LeftRecursive: LeftRecursive(g),
+		LeftRecursive: lr,
 	}
+	if len(lr) == 0 {
+		r.Steps = append(r.Steps, "文法不存在左递归，无需变换")
+		return r
+	}
+
+	lrSet := grammar.Set{}
+	for _, nt := range lr {
+		lrSet.Add(nt)
+	}
+
 	rules := alternatives(g)
 	order := grammar.Clone(g.Nonterminals)
 	for i, a := range order {
+		if !lrSet[a] {
+			continue
+		}
 		for _, b := range order[:i] {
+			if !lrSet[b] {
+				continue
+			}
 			next := [][]string{}
 			seen := grammar.Set{}
 			expanded := false
+			nextSymbols := 0
 			for _, rhs := range rules[a] {
 				if len(rhs) > 0 && rhs[0] == b {
 					expanded = true
 					for _, replacement := range rules[b] {
+						if len(replacement)+len(rhs)-1 > maxExpandedRightLength {
+							r.Error = fmt.Sprintf("左递归消除展开后单条产生式右部长度超过 %d 上限", maxExpandedRightLength)
+							return r
+						}
 						cand := append(grammar.Clone(replacement), rhs[1:]...)
 						if seen.Add(strings.Join(cand, " ")) {
 							next = append(next, cand)
+							nextSymbols += len(cand)
 							if len(next) > maxExpandedProductions {
 								r.Error = fmt.Sprintf("左递归消除展开后产生式数量超过 %d 上限", maxExpandedProductions)
+								return r
+							}
+							if nextSymbols > maxExpandedSymbols {
+								r.Error = fmt.Sprintf("左递归消除展开后符号总数超过 %d 上限", maxExpandedSymbols)
 								return r
 							}
 						}
 					}
 				} else if seen.Add(strings.Join(rhs, " ")) {
 					next = append(next, rhs)
+					nextSymbols += len(rhs)
 				}
 			}
 			if expanded {
 				r.Steps = append(r.Steps, fmt.Sprintf("在 %s 中展开 %s", a, b))
 			}
 			rules[a] = next
+			if totalProds, totalSyms := countRuleStats(rules); totalProds > maxExpandedProductions {
+				r.Error = fmt.Sprintf("左递归消除展开后产生式数量超过 %d 上限", maxExpandedProductions)
+				return r
+			} else if totalSyms > maxExpandedSymbols {
+				r.Error = fmt.Sprintf("左递归消除展开后符号总数超过 %d 上限", maxExpandedSymbols)
+				return r
+			}
 		}
 		alpha, beta := [][]string{}, [][]string{}
 		removedSelfLoop := false
@@ -195,10 +243,22 @@ func EliminateLeftRecursion(g grammar.Grammar) TransformResult {
 		}
 		rules[fresh] = append(rules[fresh], []string{})
 		r.Steps = append(r.Steps, "消除 "+a+" 的直接左递归: "+showRules(a, rules[a])+"; "+showRules(fresh, rules[fresh]))
+
+		if totalProds, totalSyms := countRuleStats(rules); totalProds > maxExpandedProductions {
+			r.Error = fmt.Sprintf("左递归消除展开后产生式数量超过 %d 上限", maxExpandedProductions)
+			return r
+		} else if totalSyms > maxExpandedSymbols {
+			r.Error = fmt.Sprintf("左递归消除展开后符号总数超过 %d 上限", maxExpandedSymbols)
+			return r
+		}
 	}
 	transformed := rebuild(g, rules)
 	if len(transformed.Productions) > maxExpandedProductions {
 		r.Error = fmt.Sprintf("左递归消除展开后产生式数量超过 %d 上限", maxExpandedProductions)
+		return r
+	}
+	if transformed.TotalSymbols() > maxExpandedSymbols {
+		r.Error = fmt.Sprintf("左递归消除展开后符号总数超过 %d 上限", maxExpandedSymbols)
 		return r
 	}
 	if remain := LeftRecursive(transformed); len(remain) > 0 {
@@ -264,6 +324,13 @@ func Factor(g grammar.Grammar) TransformResult {
 			}
 			rules[a] = append(remaining, append(grammar.Clone(best), fresh))
 			r.Steps = append(r.Steps, "提取 "+a+" 的左公因子 "+strings.Join(best, " ")+": "+showRules(a, rules[a])+"; "+showRules(fresh, rules[fresh]))
+			if totalProds, totalSyms := countRuleStats(rules); totalProds > maxExpandedProductions {
+				r.Error = fmt.Sprintf("左公因子提取后产生式数量超过 %d 上限", maxExpandedProductions)
+				return r
+			} else if totalSyms > maxExpandedSymbols {
+				r.Error = fmt.Sprintf("左公因子提取后符号总数超过 %d 上限", maxExpandedSymbols)
+				return r
+			}
 			changed = true
 			break
 		}

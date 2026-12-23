@@ -7,8 +7,6 @@ import (
 	"github.com/Dailen233/compiler-analysis-tool/backend/internal/grammar"
 )
 
-const maxParseSteps = 10000
-
 // LL1Result 保存 LL(1) 分析的集合、预测分析表与冲突诊断。
 type LL1Result struct {
 	First     map[string]grammar.Set      `json:"first"`
@@ -37,6 +35,17 @@ func firstSequence(seq []string, first map[string]grammar.Set, g grammar.Grammar
 	}
 	out.Add(grammar.Epsilon)
 	return out
+}
+
+func (r LL1Result) hasTableConflict() bool {
+	for _, row := range r.Table {
+		for _, cell := range row {
+			if len(cell) > 1 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // LL1 计算文法的 FIRST、FOLLOW、SELECT 集并构造预测分析表。
@@ -109,24 +118,40 @@ func LL1(g grammar.Grammar) LL1Result {
 
 // ParseLL1 使用 LL(1) 预测分析表对输入终结符串执行自顶向下分析。
 func ParseLL1(g grammar.Grammar, r LL1Result, tokens []string) grammar.Trace {
+	return parseLL1WithLimits(g, r, tokens, grammar.DefaultTraceLimits())
+}
+
+func parseLL1WithLimits(g grammar.Grammar, r LL1Result, tokens []string, limits grammar.TraceLimits) grammar.Trace {
 	t := grammar.Trace{Steps: []grammar.Step{}}
 	stack := []string{grammar.End, g.Start}
 	input := append(grammar.Clone(tokens), grammar.End)
 	if !r.IsLL1 {
-		t.Fail(stack, input, "预测分析表存在冲突")
+		if r.hasTableConflict() {
+			t.Inconclusive(stack, input, "预测分析表存在冲突，无法进行确定性 LL(1) 分析")
+		} else if lr := findLeftRecursive(g, r.First); len(lr) > 0 {
+			t.Inconclusive(stack, input, "文法存在左递归（"+strings.Join(lr, ", ")+"），无法进行确定性 LL(1) 分析")
+		} else {
+			t.Inconclusive(stack, input, "文法不满足 LL(1) 条件，无法进行确定性分析")
+		}
 		return t
 	}
-	for i := 0; i < maxParseSteps; i++ {
+	for i := 0; i < limits.MaxSteps; i++ {
+		if !t.CheckLimits(stack, input, limits) {
+			return t
+		}
 		top, a := stack[len(stack)-1], input[0]
 		if top == grammar.End && a == grammar.End {
-			t.Add(stack, input, "接受")
-			t.Accepted = true
+			t.Accept(stack, input, "接受")
 			return t
 		}
 		if g.IsNT(top) {
 			cell := r.Table[top][a]
-			if len(cell) != 1 {
-				t.Fail(stack, input, fmt.Sprintf("M[%s,%s] 无唯一产生式", top, a))
+			if len(cell) == 0 {
+				t.Reject(stack, input, fmt.Sprintf("M[%s,%s] 无可用产生式", top, a))
+				return t
+			}
+			if len(cell) > 1 {
+				t.Inconclusive(stack, input, fmt.Sprintf("M[%s,%s] 存在多候选冲突", top, a))
 				return t
 			}
 			p := g.Productions[cell[0]]
@@ -137,7 +162,7 @@ func ParseLL1(g grammar.Grammar, r LL1Result, tokens []string) grammar.Trace {
 			}
 		} else {
 			if top != a {
-				t.Fail(stack, input, fmt.Sprintf("期望 %s，实际 %s", top, a))
+				t.Reject(stack, input, fmt.Sprintf("期望 %s，实际 %s", top, a))
 				return t
 			}
 			t.Add(stack, input, "匹配 "+a)
@@ -145,6 +170,6 @@ func ParseLL1(g grammar.Grammar, r LL1Result, tokens []string) grammar.Trace {
 			input = input[1:]
 		}
 	}
-	t.Fail(stack, input, "分析达到步数上限")
+	t.Inconclusive(stack, input, fmt.Sprintf("分析达到步数上限 %d", limits.MaxSteps))
 	return t
 }
