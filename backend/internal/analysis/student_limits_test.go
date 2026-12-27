@@ -6,6 +6,7 @@ import (
 	"github.com/Dailen233/compiler-analysis-tool/backend/internal/grammar"
 )
 
+// [DEF-05] 模拟仅允许一步的分析，验证三种分析器在终止时遵守资源上限。
 func TestStudentTerminalSnapshotLimits(t *testing.T) {
 	g, err := grammar.Parse("S -> a a")
 	if err != nil {

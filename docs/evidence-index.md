@@ -1,6 +1,6 @@
 # 课程设计报告证据与开发演进索引
 
-本索引汇总 **Compiler Analysis Tool** 从初始 AI 基线到 `v1.0.0-rc.1` 发布候选版的完整可追溯工程记录（所有私有原始日志与截图均保存在 `.gitignore` 忽略的本机 `private/evidence/` 目录，未上传至公开仓库）。
+本索引汇总 **Compiler Analysis Tool** 从初始 AI 基线到 `v1.0.1` 修订版的完整可追溯工程记录（所有私有原始日志与截图均保存在 `.gitignore` 忽略的本机 `private/evidence/` 目录，未上传至公开仓库）。
 
 ## 1. 开发阶段与分支演进
 
@@ -34,3 +34,7 @@
 - **依赖安全审计前后对比**：`private/evidence/b6_npm_audit_before_*.json` vs `b6_npm_audit_after_*.json`（生产依赖 0 漏洞；全部依赖 12 → 5 moderate，Critical 2→0，High 2→0）。
 - **多分辨率真实 Chrome 端到端验收**：仓库可复现脚本 `tests/e2e/browser_acceptance.mjs`，截图目录 `private/evidence/ui/b5/`、`b6/`、`b7/`。
 - **最终完整回归与 `git diff --check` 证据**：`private/evidence/final_verification_b7.log`。
+
+## 4. 基线复现实验与正式版增量修复
+
+详见 [基线复现实验与正式版修复说明](student-review.md)。在独立 Worktree 的 `study/ai-baseline-review` 分支复现 DEF-01、DEF-02、DEF-04；正式版新发现的 DEF-05 在 `feat/student-boundary-fix` 修复（`4759f52`）。本机原始截图、日志及差异保存在 `private/evidence/student/`，未纳入公开仓库。

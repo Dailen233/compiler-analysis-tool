@@ -2,6 +2,15 @@
 
 All notable changes to **Compiler Analysis Tool** are documented in this file.
 
+## [1.0.1] - 2026-12-27
+
+### Fixed
+- **DEF-05（正式版增量修复）**：LL(1)、算符优先、LR(0) 循环达到步数上限后，在写入终止快照前统一调用 `CheckLimits`，避免最终快照突破分析栈深度及累计轨迹符号预算。原修复提交 `4759f52`，由学生在 AI 辅助下于本机修改、回归验证并推送。
+- 新增 `TestStudentTerminalSnapshotLimits`，覆盖三类分析器的终止快照、栈深度和 `inconclusive` 语义。
+
+### Documentation
+- 标注 DEF-01、DEF-02、DEF-04 的历史修复位置与 DEF-05 的新修复位置；新增 [基线复现实验与正式版修复说明](docs/student-review.md)，区分 AI 辅助开发的历史修复与后续本机复现实验。
+
 ## [1.0.0-rc.1] - 2026-12-23
 
 ### Added

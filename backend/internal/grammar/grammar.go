@@ -256,6 +256,7 @@ func (g Grammar) Tokens(input string) ([]string, error) {
 		return []string{}, nil
 	}
 	toks := strings.Fields(input)
+	// [DEF-04] B1 修复；后续在 ai-baseline 上复现实验：终结符集合为空时不拆分输入 token。
 	if len(toks) == 1 && len(g.Terminals) > 0 && !Contains(g.Terminals, toks[0]) {
 		single := true
 		for _, t := range g.Terminals {

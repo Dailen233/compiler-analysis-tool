@@ -225,6 +225,7 @@ func EliminateLeftRecursion(g grammar.Grammar) TransformResult {
 			r.Error = "无法使用标准变换：非终结符 " + a + " 无非递归候选"
 			return r
 		}
+		// [DEF-02] B1 修复；后续在 ai-baseline 上复现实验：记录自环产生式的移除过程。
 		if removedSelfLoop {
 			r.Steps = append(r.Steps, fmt.Sprintf("移除 %s 的自环产生式 %s -> %s", a, a, a))
 		}

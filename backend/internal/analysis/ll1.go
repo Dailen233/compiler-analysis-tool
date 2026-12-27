@@ -107,6 +107,7 @@ func LL1(g grammar.Grammar) LL1Result {
 			}
 		}
 	}
+	// [DEF-01] B1 修复；后续在 ai-baseline 上复现实验：空预测表不代表无左递归。
 	if len(r.Conflicts) == 0 {
 		if lr := findLeftRecursive(g, r.First); len(lr) > 0 {
 			r.Conflicts = append(r.Conflicts, "存在左递归（非 LL(1) 文法）: "+strings.Join(lr, ", "))
@@ -193,11 +194,11 @@ func parseLL1WithLimits(g grammar.Grammar, r LL1Result, tokens []string, limits 
 			input = input[1:]
 		}
 	}
-	// added
+	// [DEF-05] 终止快照边界修复（v1.0.1）：循环退出后仍须检查栈和轨迹预算。
+	// CheckLimits 超限时已记录截断后的 inconclusive 快照，直接返回以免重复记录。
 	if !t.CheckLimits(stack, input, limits) {
 		return t
 	}
-	// ======
 	t.Inconclusive(stack, input, fmt.Sprintf("分析达到步数上限 %d", limits.MaxSteps))
 	return t
 }
