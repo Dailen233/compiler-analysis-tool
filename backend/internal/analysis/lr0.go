@@ -284,5 +284,10 @@ func parseLR0WithLimits(r LR0Result, tokens []string, limits grammar.TraceLimits
 			return inconclusive("未知动作: " + act)
 		}
 	}
+	// [DEF-05] 终止快照边界修复（v1.0.1）：循环退出后仍须检查栈和轨迹预算。
+	// CheckLimits 超限时已记录截断后的 inconclusive 快照，直接返回以免重复记录。
+	if !tr.CheckLimits(snapshot(), input, limits) {
+		return tr
+	}
 	return inconclusive(fmt.Sprintf("分析达到步数上限 %d", limits.MaxSteps))
 }
