@@ -193,6 +193,11 @@ func parseLL1WithLimits(g grammar.Grammar, r LL1Result, tokens []string, limits 
 			input = input[1:]
 		}
 	}
+	// added
+	if !t.CheckLimits(stack, input, limits) {
+		return t
+	}
+	// ======
 	t.Inconclusive(stack, input, fmt.Sprintf("分析达到步数上限 %d", limits.MaxSteps))
 	return t
 }

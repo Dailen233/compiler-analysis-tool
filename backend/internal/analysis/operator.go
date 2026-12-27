@@ -319,5 +319,10 @@ func parseOperatorWithLimits(g grammar.Grammar, r OperatorResult, tokens []strin
 		})
 		stack = append(stack[:j], opSymbol{nts: candidates})
 	}
+	// added
+	if !tr.CheckLimits(opStack(stack), input, limits) {
+		return tr
+	}
+	// ======
 	return inconclusive(fmt.Sprintf("分析达到步数上限 %d", limits.MaxSteps))
 }

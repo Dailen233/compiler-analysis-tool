@@ -284,5 +284,10 @@ func parseLR0WithLimits(r LR0Result, tokens []string, limits grammar.TraceLimits
 			return inconclusive("未知动作: " + act)
 		}
 	}
+	// added
+	if !tr.CheckLimits(snapshot(), input, limits) {
+		return tr
+	}
+	// =====
 	return inconclusive(fmt.Sprintf("分析达到步数上限 %d", limits.MaxSteps))
 }
